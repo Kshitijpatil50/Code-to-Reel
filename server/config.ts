@@ -1,0 +1,34 @@
+import path from 'path';
+
+export const SERVER_CONFIG = {
+  models: {
+    /** Most capable free-tier Gemini text model available via @google/genai Interactions API */
+    text: 'gemini-helium',
+    /** Low-latency, warm single-speaker Gemini TTS model (requires v1beta) */
+    tts: 'gemini-3.8-flash-lite-tts',
+    /** Single calm, warm narrator voice for the whole documentary */
+    voice: 'Charon',
+    /** Style direction passed via speech_metadata */
+    voiceStyle:
+      'Calm, warm documentary narrator explaining software to a curious friend. Measured pace, clear diction, understated, no hype.',
+  },
+  limits: {
+    perIpFilmsPerHour: 6,
+    perIpQuestionsPerHour: 24,
+    perIpSpeechPerHour: 120,
+    globalDailyFilms: 80,
+    globalDailyQuestions: 400,
+    globalDailySpeech: 1200,
+    maxJsonBodySize: '4mb',
+    maxFilmCacheBodySize: '25mb',
+    ttsConcurrency: 2,
+    ttsMaxRetries: 3,
+    ttsRetryBaseMs: 800,
+  },
+  cache: {
+    dir: path.resolve(process.cwd(), '.reel-cache'),
+    examplesDir: path.resolve(process.cwd(), 'public', 'examples'),
+    maxCachedFilms: 60,
+    maxCachedClips: 300,
+  },
+} as const;

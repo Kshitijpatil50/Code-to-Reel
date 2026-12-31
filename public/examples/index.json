@@ -1,0 +1,35 @@
+[
+  {
+    "id": "mitt",
+    "fullName": "developit/mitt",
+    "title": "Two Hundred Bytes of Events",
+    "logline": "A quiet tour of mitt, a tiny TypeScript event emitter built around a single Map and a closure.",
+    "sceneCount": 10,
+    "durationSeconds": 297,
+    "language": "TypeScript",
+    "fileUrl": "/examples/mitt.json",
+    "audioMode": "gemini"
+  },
+  {
+    "id": "clsx",
+    "fullName": "lukeed/clsx",
+    "title": "Inside clsx: 239 Bytes of Class Names",
+    "logline": "A quiet walkthrough of how lukeed/clsx builds conditional CSS className strings in a few dozen lines of JavaScript.",
+    "sceneCount": 11,
+    "durationSeconds": 229,
+    "language": "JavaScript",
+    "fileUrl": "/examples/clsx.json",
+    "audioMode": "webspeech"
+  },
+  {
+    "id": "p-limit",
+    "fullName": "sindresorhus/p-limit",
+    "title": "A Small Gate for Async Work",
+    "logline": "How p-limit coordinates concurrent promises in 149 lines of JavaScript and one tiny queue.",
+    "sceneCount": 11,
+    "durationSeconds": 206,
+    "language": "JavaScript",
+    "fileUrl": "/examples/p-limit.json",
+    "audioMode": "webspeech"
+  }
+]
