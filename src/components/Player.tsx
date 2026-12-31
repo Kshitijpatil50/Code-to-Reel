@@ -11,11 +11,13 @@ import {
   Minimize2,
   Pause,
   Play,
+  RectangleHorizontal,
   RotateCcw,
   SlidersHorizontal,
   Subtitles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { FilmLengthPreset, FilmPayload } from '../../shared/types';
 import { buildCaptionCues, getActiveCaption } from '../lib/captions';
@@ -35,6 +37,11 @@ import {
   saveFilmToggleGotcha,
 } from '../lib/filmSession';
 import { FILM_LENGTH_PRESETS, normalizeRepoPath } from '../lib/sceneLookup';
+import {
+  isTheaterShortcutEvent,
+  shouldShowTheaterChrome,
+  THEATER_IDLE_TIMEOUT_MS,
+} from '../lib/theaterMode';
 import {
   buildTimelineMap,
   formatTimecode,
@@ -84,6 +91,11 @@ export function Player({
   const [showCaptionMenu, setShowCaptionMenu] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isTheaterMode, setIsTheaterMode] = useState(false);
+  const [theaterPointerIdle, setTheaterPointerIdle] = useState(false);
+  const [theaterControlsHovered, setTheaterControlsHovered] = useState(false);
+  const [theaterControlFocused, setTheaterControlFocused] = useState(false);
+  const theaterIdleTimerRef = useRef<number | null>(null);
   const [showAsk, setShowAsk] = useState(false);
   const [pendingAskQuestion, setPendingAskQuestion] = useState<string | null>(null);
   const [showChapters, setShowChapters] = useState(false);
@@ -643,7 +655,59 @@ export function Player({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Keyboard shortcuts: Escape closes panels; Space, Left/Right, C, F, M, V, R
+  const toggleTheaterMode = useCallback(() => {
+    setIsTheaterMode((prev) => {
+      const next = !prev;
+      setTheaterPointerIdle(false);
+      if (!next) {
+        setTheaterControlsHovered(false);
+        setTheaterControlFocused(false);
+        exitFullscreenIfActive();
+      }
+      return next;
+    });
+  }, [exitFullscreenIfActive]);
+
+  const scheduleTheaterIdle = useCallback(() => {
+    if (theaterIdleTimerRef.current !== null) {
+      window.clearTimeout(theaterIdleTimerRef.current);
+      theaterIdleTimerRef.current = null;
+    }
+    setTheaterPointerIdle(false);
+    if (!isTheaterMode) return;
+    theaterIdleTimerRef.current = window.setTimeout(() => {
+      setTheaterPointerIdle(true);
+    }, THEATER_IDLE_TIMEOUT_MS);
+  }, [isTheaterMode]);
+
+  useEffect(() => {
+    if (!isTheaterMode) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isTheaterMode]);
+
+  useEffect(() => {
+    if (!isTheaterMode || !isPlaying) {
+      if (theaterIdleTimerRef.current !== null) {
+        window.clearTimeout(theaterIdleTimerRef.current);
+        theaterIdleTimerRef.current = null;
+      }
+      setTheaterPointerIdle(false);
+      return;
+    }
+    scheduleTheaterIdle();
+    return () => {
+      if (theaterIdleTimerRef.current !== null) {
+        window.clearTimeout(theaterIdleTimerRef.current);
+        theaterIdleTimerRef.current = null;
+      }
+    };
+  }, [isTheaterMode, isPlaying, scheduleTheaterIdle]);
+
+  // Keyboard shortcuts: Escape closes panels (or exits theater); Space, Left/Right, C, F, T, M, V, R
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -653,6 +717,12 @@ export function Player({
         else if (showAsk) setShowAsk(false);
         else if (showChapters) setShowChapters(false);
         else if (showManifest) setShowManifest(false);
+        else if (isTheaterMode) {
+          setIsTheaterMode(false);
+          setTheaterPointerIdle(false);
+          setTheaterControlsHovered(false);
+          setTheaterControlFocused(false);
+        }
         return;
       }
 
@@ -680,6 +750,9 @@ export function Player({
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         toggleFullscreen();
+      } else if (isTheaterShortcutEvent(e)) {
+        e.preventDefault();
+        toggleTheaterMode();
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         setSelectedGraphNodeId(null);
@@ -711,7 +784,7 @@ export function Player({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exitFullscreenIfActive, film.audioMode, jumpChapter, playSceneAudio, selectedGraphNodeId, showAsk, showCaptionMenu, showChapters, showExportMenu, showManifest, timeline, toggleFullscreen, togglePlay]);
+  }, [exitFullscreenIfActive, film.audioMode, isTheaterMode, jumpChapter, playSceneAudio, selectedGraphNodeId, showAsk, showCaptionMenu, showChapters, showExportMenu, showManifest, timeline, toggleFullscreen, togglePlay, toggleTheaterMode]);
 
   const handleOpenAsk = () => {
     if (isPlayingRef.current) {
@@ -822,9 +895,39 @@ export function Player({
   }, [stopAllAudio]);
 
   const pct = timeline.totalDuration > 0 ? (located.clampedGlobal / timeline.totalDuration) * 100 : 0;
+  const hasOpenOverlay = Boolean(
+    selectedGraphNodeId ||
+      showCaptionMenu ||
+      showExportMenu ||
+      showAsk ||
+      showChapters ||
+      showManifest,
+  );
+  const theaterChromeVisible = shouldShowTheaterChrome({
+    isTheaterMode,
+    isPlaying,
+    isEnded,
+    isAtStart: !isPlaying && globalTime === 0,
+    isPointerIdle: theaterPointerIdle,
+    isControlsHovered: theaterControlsHovered,
+    hasFocusedControl: theaterControlFocused,
+    hasOpenOverlay,
+  });
 
   return (
-    <main className="relative z-10 w-full min-h-screen flex flex-col justify-center px-4 sm:px-8 py-6">
+    <main
+      data-theater-mode={isTheaterMode ? 'true' : 'false'}
+      data-theater-chrome={theaterChromeVisible ? 'visible' : 'hidden'}
+      onPointerMove={isTheaterMode ? scheduleTheaterIdle : undefined}
+      onPointerDown={isTheaterMode ? scheduleTheaterIdle : undefined}
+      className={
+        isTheaterMode
+          ? `fixed inset-0 z-[45] w-full h-[100dvh] theater-room-bg flex flex-col items-center justify-center overflow-hidden ${
+              !theaterChromeVisible ? 'cursor-none' : ''
+            }`
+          : 'relative z-10 w-full min-h-screen flex flex-col justify-center px-4 sm:px-8 py-6'
+      }
+    >
       <audio
         ref={audioRef}
         preload="auto"
@@ -861,9 +964,80 @@ export function Player({
         }}
       />
 
-      <div className="w-full max-w-[1220px] mx-auto flex flex-col gap-4">
-        {/* Top Screening Header */}
-        <header className="flex items-center justify-between gap-4 border-b-[3px] border-[#f3ecdc]/22 pb-3 flex-wrap">
+      <div
+        className={
+          isTheaterMode
+            ? 'relative w-full h-full flex flex-col items-center justify-center'
+            : 'w-full max-w-[1220px] mx-auto flex flex-col gap-4'
+        }
+      >
+        {/* Minimal Floating Theater Top Bar (auto-hides during active playback) */}
+        {isTheaterMode && (
+          <div
+            data-testid="theater-top-bar"
+            onMouseEnter={() => setTheaterControlsHovered(true)}
+            onMouseLeave={() => setTheaterControlsHovered(false)}
+            onFocusCapture={() => setTheaterControlFocused(true)}
+            onBlurCapture={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setTheaterControlFocused(false);
+              }
+            }}
+            className={`absolute top-0 left-0 right-0 z-30 flex items-center justify-between gap-3 px-4 sm:px-6 py-3 bg-gradient-to-b from-[#090807]/95 via-[#090807]/72 to-transparent transition-opacity duration-300 ${
+              theaterChromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <div className="flex items-baseline gap-3 min-w-0">
+              <span className="px-2 py-0.5 bg-[#e6a829] text-[#141311] border border-[#141311] font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] shrink-0">
+                Theater
+              </span>
+              <span className="font-display italic text-[16px] sm:text-[18px] text-[#f3ecdc] truncate">
+                {film.screenplay.title}
+              </span>
+              <span className="hidden md:inline font-mono text-[11px] text-[#e6a829]/85 shrink-0">
+                {film.meta.fullName} · {film.meta.commitSha.slice(0, 7)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  exitFullscreenIfActive();
+                  setSelectedGraphNodeId(null);
+                  setShowExportMenu(false);
+                  setShowCaptionMenu(false);
+                  setShowManifest(false);
+                  setShowAsk(false);
+                  setShowChapters(true);
+                }}
+                aria-label="Open chapters"
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#f3ecdc]/90 border border-[#f3ecdc]/28 bg-[#141311]/70 hover:bg-[#134179] hover:border-[#134179] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <List className="w-3.5 h-3.5" aria-hidden="true" />
+                Chapters
+              </button>
+              <button
+                type="button"
+                onClick={toggleTheaterMode}
+                aria-label="Exit theater mode"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.14em] bg-[#f3ecdc] text-[#141311] border border-[#141311] hover:bg-[#e6a829] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                Exit theater
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Top Screening Header (hidden in Theater Mode) */}
+        <header
+          className={
+            isTheaterMode
+              ? 'hidden'
+              : 'flex items-center justify-between gap-4 border-b-[3px] border-[#f3ecdc]/22 pb-3 flex-wrap'
+          }
+        >
           <div className="flex items-baseline gap-4 min-w-0">
             <button
               type="button"
@@ -1020,7 +1194,11 @@ export function Player({
             if (target?.closest('button, a, input, textarea, [role="dialog"]')) return;
             togglePlay();
           }}
-          className={`relative w-full film-aspect paper-cream text-[#141311] border-[3px] border-[#f3ecdc] zine-shadow-marigold overflow-hidden flex items-center justify-center ${
+          className={`relative w-full paper-cream text-[#141311] overflow-hidden flex items-center justify-center ${
+            isTheaterMode
+              ? 'film-aspect-theater border-y-2 sm:border-2 border-[#f3ecdc]/28 shadow-[0_24px_80px_rgba(0,0,0,0.85)]'
+              : 'film-aspect border-[3px] border-[#f3ecdc] zine-shadow-marigold'
+          } ${
             globalTime > 0 && !isEnded ? 'cursor-pointer' : ''
           }`}
         >
@@ -1293,8 +1471,29 @@ export function Player({
           </div>
         )}
 
-        {/* Scrubber & Controls Beneath Frame */}
-        <div className="flex flex-col gap-3 pt-1">
+        {/* Scrubber & Controls Beneath Frame (floating bottom bar in Theater Mode) */}
+        <div
+          data-testid="player-controls-bar"
+          onMouseEnter={isTheaterMode ? () => setTheaterControlsHovered(true) : undefined}
+          onMouseLeave={isTheaterMode ? () => setTheaterControlsHovered(false) : undefined}
+          onFocusCapture={isTheaterMode ? () => setTheaterControlFocused(true) : undefined}
+          onBlurCapture={
+            isTheaterMode
+              ? (e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setTheaterControlFocused(false);
+                  }
+                }
+              : undefined
+          }
+          className={
+            isTheaterMode
+              ? `absolute bottom-0 left-0 right-0 z-30 flex flex-col gap-2.5 px-4 sm:px-6 pt-6 pb-3 bg-gradient-to-t from-[#090807]/96 via-[#090807]/86 to-transparent transition-opacity duration-300 ${
+                  theaterChromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`
+              : 'flex flex-col gap-3 pt-1'
+          }
+        >
           {/* Hairline Scrubber with Chapter Markers & Hover Preview */}
           <div
             className="relative h-5 flex items-center"
@@ -1403,12 +1602,12 @@ export function Player({
             </div>
 
             {/* Utility Controls */}
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-3">
               <button
                 type="button"
                 onClick={() => setSpeedIndex((i) => (i + 1) % SPEEDS.length)}
                 aria-label="Change playback speed"
-                className="px-2.5 py-1.5 border border-[#f3ecdc]/30 hover:border-[#e6a829] hover:text-[#e6a829] font-mono font-semibold text-[11px] text-[#f3ecdc] cursor-pointer tabular-nums whitespace-nowrap"
+                className="px-2 sm:px-2.5 py-1.5 border border-[#f3ecdc]/30 hover:border-[#e6a829] hover:text-[#e6a829] font-mono font-semibold text-[11px] text-[#f3ecdc] cursor-pointer tabular-nums whitespace-nowrap"
               >
                 {speed}x
               </button>
@@ -1418,7 +1617,7 @@ export function Player({
                 onClick={handleToggleMute}
                 aria-label={isMuted ? 'Unmute narration' : 'Mute narration'}
                 aria-pressed={isMuted}
-                className={`p-2 border transition-colors cursor-pointer ${
+                className={`p-1.5 sm:p-2 border transition-colors cursor-pointer ${
                   isMuted
                     ? 'bg-[#b83227] border-[#b83227] text-[#f5efe1]'
                     : 'border-[#f3ecdc]/30 text-[#f3ecdc]/80 hover:border-[#e6a829] hover:text-[#e6a829]'
@@ -1437,7 +1636,7 @@ export function Player({
                   onClick={() => setShowCaptions((v) => !v)}
                   aria-label={showCaptions ? 'Hide captions' : 'Show captions'}
                   aria-pressed={showCaptions}
-                  className={`h-[34px] px-2 flex items-center justify-center border transition-colors cursor-pointer ${
+                  className={`h-[32px] sm:h-[34px] px-1.5 sm:px-2 flex items-center justify-center border transition-colors cursor-pointer ${
                     showCaptions
                       ? 'bg-[#e6a829] border-[#e6a829] text-[#141311]'
                       : 'border-[#f3ecdc]/30 text-[#f3ecdc]/80 hover:text-[#f3ecdc]'
@@ -1458,7 +1657,7 @@ export function Player({
                   }}
                   aria-label="Subtitle style settings"
                   aria-expanded={showCaptionMenu}
-                  className={`h-[34px] px-2 sm:px-2.5 flex items-center justify-center gap-1.5 border border-l-0 transition-colors cursor-pointer text-[10.5px] font-bold uppercase tracking-[0.1em] ${
+                  className={`h-[32px] sm:h-[34px] px-1.5 sm:px-2.5 flex items-center justify-center gap-1.5 border border-l-0 transition-colors cursor-pointer text-[10.5px] font-bold uppercase tracking-[0.1em] ${
                     showCaptionMenu
                       ? 'border-[#e6a829] text-[#e6a829] bg-[#f3ecdc]/10'
                       : 'border-[#f3ecdc]/30 text-[#f3ecdc]/80 hover:border-[#e6a829] hover:text-[#e6a829]'
@@ -1472,7 +1671,7 @@ export function Player({
               <button
                 type="button"
                 onClick={handleOpenAsk}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[#58498e] text-[#f5efe1] border-2 border-[#141311] zine-shadow-xs hover:bg-[#e6a829] hover:text-[#141311] text-[11px] font-bold uppercase tracking-[0.14em] transition-colors cursor-pointer whitespace-nowrap"
+                className="flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 bg-[#58498e] text-[#f5efe1] border-2 border-[#141311] zine-shadow-xs hover:bg-[#e6a829] hover:text-[#141311] text-[10.5px] sm:text-[11px] font-bold uppercase tracking-[0.11em] sm:tracking-[0.14em] transition-colors cursor-pointer whitespace-nowrap"
               >
                 <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
                 Ask the director
@@ -1480,9 +1679,26 @@ export function Player({
 
               <button
                 type="button"
+                onClick={toggleTheaterMode}
+                aria-label={isTheaterMode ? 'Exit theater mode' : 'Enter theater mode'}
+                aria-pressed={isTheaterMode}
+                title={isTheaterMode ? 'Exit theater mode (T)' : 'Theater mode (T)'}
+                className={`h-[32px] sm:h-[34px] px-1.5 sm:px-2.5 flex items-center justify-center gap-1.5 border transition-colors cursor-pointer text-[10.5px] font-bold uppercase tracking-[0.1em] whitespace-nowrap ${
+                  isTheaterMode
+                    ? 'bg-[#e6a829] border-[#e6a829] text-[#141311] hover:bg-[#f3ecdc] hover:border-[#f3ecdc]'
+                    : 'border-[#f3ecdc]/30 text-[#f3ecdc]/85 hover:border-[#e6a829] hover:text-[#e6a829]'
+                }`}
+              >
+                <RectangleHorizontal className="w-4 h-4" aria-hidden="true" />
+                <span className="hidden sm:inline">Theater</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={toggleFullscreen}
                 aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-                className="p-2 border border-[#f3ecdc]/30 text-[#f3ecdc]/80 hover:border-[#e6a829] hover:text-[#e6a829] cursor-pointer"
+                title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+                className="p-1.5 sm:p-2 border border-[#f3ecdc]/30 text-[#f3ecdc]/80 hover:border-[#e6a829] hover:text-[#e6a829] cursor-pointer"
               >
                 {isFullscreen ? (
                   <Minimize2 className="w-4 h-4" />
@@ -1493,8 +1709,14 @@ export function Player({
             </div>
           </div>
 
-          {/* Quiet Footer Strip: Voice mode (+ Web Speech picker) + Keyboard shortcuts */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11px] text-[#a69f90] border-t-2 border-[#f3ecdc]/14 pt-2.5">
+          {/* Quiet Footer Strip: Voice mode (+ Web Speech picker) + Keyboard shortcuts (hidden in Theater Mode) */}
+          <div
+            className={
+              isTheaterMode
+                ? 'hidden'
+                : 'flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[11px] text-[#a69f90] border-t-2 border-[#f3ecdc]/14 pt-2.5'
+            }
+          >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
               <span>
                 {film.audioMode === 'gemini'
@@ -1584,7 +1806,7 @@ export function Player({
               )}
             </div>
             <span className="hidden md:inline font-mono text-[10px] tracking-[0.08em] text-[#a69f90]">
-              Space play · ← → ch · M index · V mute · C captions · F fullscreen
+              Space play · ← → ch · M index · V mute · C captions · T theater · F fullscreen
             </span>
           </div>
         </div>

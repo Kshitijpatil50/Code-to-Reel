@@ -170,6 +170,32 @@
   }
 }
 
+/* Deep warm-obsidian cinema backdrop for full-viewport Theater Mode */
+.theater-room-bg {
+  background-color: #090807;
+  background-image: radial-gradient(
+    ellipse at 50% 48%,
+    #181512 0%,
+    #0d0c0a 56%,
+    #070605 100%
+  );
+}
+
+/* Maximized widescreen stage reserving clean margins for auto-hiding theater bars */
+.film-aspect-theater {
+  aspect-ratio: 16 / 9;
+  max-height: calc(100dvh - 156px);
+  max-width: min(100vw, calc((100dvh - 156px) * 1.7778));
+}
+
+@media (min-width: 768px) {
+  .film-aspect-theater {
+    aspect-ratio: 2.05 / 1;
+    max-height: calc(100dvh - 140px);
+    max-width: min(calc(100vw - 24px), calc((100dvh - 140px) * 2.05));
+  }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
