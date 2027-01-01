@@ -4,6 +4,8 @@
 
 **Turn any public GitHub repository into a short narrated, animated documentary explaining how the code works.**
 
+Live deployment: **[https://code-to-reel.vercel.app/](https://code-to-reel.vercel.app/)**
+
 Paste a repo URL, press play, and watch an editorial screening room walk through architecture, dependencies, request flows, key source lines, commit history, and gotchas — complete with voice narration, synced captions, interactive graph inspection, and downloadable video exports.
 
 <p>
