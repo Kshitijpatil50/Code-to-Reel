@@ -13,7 +13,7 @@ import { ReelError } from './ingest.ts';
 const API_TIMEOUT_MS = {
   config: 8_000,
   cache: 10_000,
-  screenplay: 55_000,
+  screenplay: 60_000,
   speech: 24_000,
   ask: 35_000,
 } as const;

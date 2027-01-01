@@ -7,6 +7,12 @@
 Paste a repo URL, press play, and watch an editorial screening room walk through architecture, dependencies, request flows, key source lines, commit history, and gotchas — complete with voice narration, synced captions, interactive graph inspection, and downloadable video exports.
 
 <p>
+  <a href="https://code-to-reel.vercel.app/" target="_blank" rel="noopener noreferrer">
+    <img src="https://img.shields.io/badge/Live_Demo-code--to--reel.vercel.app-C83E2B?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo on Vercel" />
+  </a>
+</p>
+
+<p>
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=111111" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-7-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Vite-8-646CFF?style=for-the-badge&logo=vite&logoColor=white" alt="Vite 8" />
@@ -272,10 +278,12 @@ All endpoints are served by `server.ts` with rate limiting, Zod validation, and 
 
 ## Deployment
 
+Live deployment: **[https://code-to-reel.vercel.app/](https://code-to-reel.vercel.app/)**
+
 When hosting on platforms like Vercel, Cloud Run, or Node hosts:
 - `npm run build` outputs code-split static assets into `dist/` with **zero Vite warnings** (every chunk is under 500 kB; initial entry is ~91 kB).
 - Set `GEMINI_API_KEY` and/or `GNANI_API_KEY` in your host's server-side environment variables.
-- Note that full-stack generation endpoints (`/api/*`) require running the Express server (`npm run start`).
+- Vercel routes `/api/*` requests to the serverless Express entry point (`api/index.ts` + `vercel.json`). For traditional Node hosts, run `npm run start`.
 
 ---
 

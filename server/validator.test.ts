@@ -801,7 +801,8 @@ test('trimPackedContextToBudget keeps complete file blocks and brief budget uses
   assert.ok(briefBudget.maxContextChars < standardBudget.maxContextChars);
   assert.ok(standardBudget.maxContextChars < deepBudget.maxContextChars);
   assert.ok(briefBudget.maxTokens < deepBudget.maxTokens);
-  assert.equal(briefBudget.thinkingLevel, 'low');
+  assert.equal(briefBudget.thinkingLevel, 'minimal');
+  assert.equal(deepBudget.thinkingLevel, 'low');
 
   const blockA = '=== FILE: README.md (2 lines) ===\n  1 | # Hello\n  2 | Core overview.';
   const blockB = '=== FILE: src/index.ts (2 lines) ===\n  1 | export const a = 1;\n  2 | export const b = 2;';

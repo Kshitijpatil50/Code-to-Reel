@@ -355,7 +355,7 @@ export interface PromptTokenBudget {
   maxCommits: number;
   maxEdges: number;
   maxTokens: number;
-  thinkingLevel: 'low' | 'medium';
+  thinkingLevel: 'minimal' | 'low' | 'medium';
 }
 
 export const SCREENPLAY_PROMPT_BUDGETS: Record<FilmLengthPreset, PromptTokenBudget> = {
@@ -365,7 +365,7 @@ export const SCREENPLAY_PROMPT_BUDGETS: Record<FilmLengthPreset, PromptTokenBudg
     maxCommits: 20,
     maxEdges: 45,
     maxTokens: 4096,
-    thinkingLevel: 'low',
+    thinkingLevel: 'minimal',
   },
   standard: {
     maxContextChars: 54_000,
@@ -373,7 +373,7 @@ export const SCREENPLAY_PROMPT_BUDGETS: Record<FilmLengthPreset, PromptTokenBudg
     maxCommits: 25,
     maxEdges: 60,
     maxTokens: 6144,
-    thinkingLevel: 'low',
+    thinkingLevel: 'minimal',
   },
   deep: {
     maxContextChars: 70_000,
@@ -381,7 +381,7 @@ export const SCREENPLAY_PROMPT_BUDGETS: Record<FilmLengthPreset, PromptTokenBudg
     maxCommits: 35,
     maxEdges: 80,
     maxTokens: 8192,
-    thinkingLevel: 'medium',
+    thinkingLevel: 'low',
   },
 };
 

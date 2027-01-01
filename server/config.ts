@@ -5,8 +5,8 @@ const isVercel = Boolean(process.env.VERCEL);
 
 export const SERVER_CONFIG = {
   models: {
-    /** Most capable free-tier Gemini text model available via @google/genai Interactions API */
-    text: 'gemini-helium',
+    /** Fast free-tier Gemini text model available via @google/genai Interactions API */
+    text: 'gemini-3.5-flash-lite',
     /** Low-latency, warm single-speaker Gemini TTS model (requires v1beta) */
     tts: 'gemini-3.8-flash-lite-tts',
     /** Single calm, warm narrator voice for the whole documentary */

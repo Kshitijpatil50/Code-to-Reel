@@ -288,6 +288,8 @@ export function createApiApp(): express.Express {
       edges: input.edges,
     };
 
+    const requestStartMs = Date.now();
+
     try {
       const prompt = buildScreenplayPrompt({
         meta: input.meta,
@@ -302,7 +304,7 @@ export function createApiApp(): express.Express {
 
       const runGeminiScreenplay = async (
         inputPrompt: string,
-        thinkingLevel: 'low' | 'medium',
+        thinkingLevel: 'minimal' | 'low' | 'medium',
       ): Promise<string> => {
         const interaction = await getAi().interactions.create({
           model: SERVER_CONFIG.models.text,
@@ -385,8 +387,11 @@ export function createApiApp(): express.Express {
           (i) => i.sceneId === 'root' && i.field === 'visual.type' && i.message.includes('final scene'),
         );
 
+      // Skip LLM repair when the screenplay is already usable and elapsed time is tight for serverless limits
+      const skipRepairForTimeBudget = Boolean(screenplay) && Date.now() - requestStartMs > 25_000;
+
       // Single repair pass when Zod or code validation reports issues
-      if ((!screenplay || initialIssues.length > 0) && !onlyGotchasOrderingIssue) {
+      if ((!screenplay || initialIssues.length > 0) && !onlyGotchasOrderingIssue && !skipRepairForTimeBudget) {
         repaired = true;
         const repairPrompt = buildRepairPrompt(JSON.stringify(rawObj), initialIssues, {
           treePaths: input.treePaths,
@@ -408,11 +413,11 @@ export function createApiApp(): express.Express {
                   reasoningEffort: 'none',
                 }).catch((gnaniErr) => {
                   if (isGnaniUpstreamBlockedError(gnaniErr) && hasGeminiFallback) {
-                    return runGeminiScreenplay(repairPrompt, 'low');
+                    return runGeminiScreenplay(repairPrompt, 'minimal');
                   }
                   throw gnaniErr;
                 })
-              : await runGeminiScreenplay(repairPrompt, 'low');
+              : await runGeminiScreenplay(repairPrompt, 'minimal');
 
           if (repairText) {
             const repairedObj = parseJsonSafe(repairText);
@@ -702,7 +707,7 @@ export function createApiApp(): express.Express {
           input: prompt,
           store: false,
           generation_config: {
-            thinking_level: 'low',
+            thinking_level: 'minimal',
           },
           response_format: {
             type: 'text',
