@@ -1,3 +1,5 @@
+import { estimateSpokenWeight } from './voiceSync.ts';
+
 export interface CaptionCue {
   text: string;
   startSeconds: number;
@@ -56,14 +58,15 @@ export function splitIntoSentences(narration: string): string[] {
 }
 
 /**
- * Allocate caption cue timestamps strictly in proportion to sentence character length.
+ * Allocate caption cue timestamps in proportion to estimated spoken duration
+ * (character content plus natural pauses at commas, colons, dashes, and sentence breaks).
  */
 export function buildCaptionCues(narration: string, durationSeconds: number): CaptionCue[] {
   const sentences = splitIntoSentences(narration);
   if (sentences.length === 0) return [];
   const totalDuration = Math.max(1, durationSeconds);
 
-  const weights = sentences.map((s) => Math.max(8, s.length));
+  const weights = sentences.map((s) => estimateSpokenWeight(s));
   const totalWeight = weights.reduce((a, b) => a + b, 0);
 
   let cursor = 0;

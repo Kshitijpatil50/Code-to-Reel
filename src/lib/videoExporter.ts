@@ -16,6 +16,7 @@ import {
   type VideoExportScope,
   type VideoResolutionKey,
 } from './videoExportConfig';
+import { computeExportElapsedSeconds } from './voiceSync';
 
 export interface VideoExportOptions {
   film: FilmPayload;
@@ -187,6 +188,8 @@ export async function startVideoRecording(
   let keepAliveOsc: OscillatorNode | null = null;
   let hasAudioTrack = false;
 
+  const decodedMap = new Map<string, AudioBuffer>();
+
   if (canAttachAudio) {
     try {
       audioCtx = new AudioContext();
@@ -199,7 +202,6 @@ export async function startVideoRecording(
       audioDest = audioCtx.createMediaStreamDestination();
 
       // Decode only the clips inside the selected export range
-      const decodedMap = new Map<string, AudioBuffer>();
       await Promise.all(
         range.segmentIndices.map(async (segIdx) => {
           const seg = options.timeline.segments[segIdx];
@@ -211,26 +213,6 @@ export async function startVideoRecording(
       );
 
       if (decodedMap.size > 0) {
-        const audioStart = audioCtx.currentTime + 0.08;
-        // Keep the WebM audio track continuous during transitions and the closing slate
-        keepAliveOsc = audioCtx.createOscillator();
-        const silentGain = audioCtx.createGain();
-        silentGain.gain.value = 0;
-        keepAliveOsc.connect(silentGain);
-        silentGain.connect(audioDest);
-        keepAliveOsc.start(audioStart);
-
-        for (const segIdx of range.segmentIndices) {
-          const seg = options.timeline.segments[segIdx];
-          const buffer = seg ? decodedMap.get(seg.sceneId) : undefined;
-          if (!seg || !buffer) continue;
-          const offsetFromExportStart = Math.max(0, seg.startTime - range.startTime);
-          const source = audioCtx.createBufferSource();
-          source.buffer = buffer;
-          source.connect(audioDest);
-          source.start(audioStart + offsetFromExportStart);
-          scheduledSources.push(source);
-        }
         hasAudioTrack = true;
       } else {
         await audioCtx.close().catch(() => {});
@@ -459,15 +441,47 @@ export async function startVideoRecording(
 
     recorder.onstop = finishNow;
 
+    let audioStartTime = 0;
     startPerf = performance.now();
     lastTickPerf = startPerf;
     recorder.start(250);
 
+    // Schedule Web Audio clips AFTER recorder.start so frame 0 and audio t=0 share the same clock
+    if (audioCtx && audioDest && hasAudioTrack && decodedMap.size > 0) {
+      audioStartTime = audioCtx.currentTime + 0.04;
+      startPerf = performance.now() + 40;
+      keepAliveOsc = audioCtx.createOscillator();
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      keepAliveOsc.connect(silentGain);
+      silentGain.connect(audioDest);
+      keepAliveOsc.start(audioStartTime);
+
+      for (const segIdx of range.segmentIndices) {
+        const seg = options.timeline.segments[segIdx];
+        const buffer = seg ? decodedMap.get(seg.sceneId) : undefined;
+        if (!seg || !buffer) continue;
+        const offsetFromExportStart = Math.max(0, seg.startTime - range.startTime);
+        const source = audioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioDest);
+        source.start(audioStartTime + offsetFromExportStart);
+        scheduledSources.push(source);
+      }
+    }
+
     const stepAt = (now: number) => {
       if (finished || cancelled || stopRequested) return;
       lastTickPerf = now;
-      const elapsed = (now - startPerf) / 1000;
-      lastElapsed = Math.min(elapsed, range.totalDuration);
+      const elapsed = computeExportElapsedSeconds({
+        audioRunning: Boolean(audioCtx && hasAudioTrack && audioCtx.state === 'running'),
+        audioCurrentTime: audioCtx ? audioCtx.currentTime : 0,
+        audioStartTime,
+        perfNowMs: now,
+        startPerfMs: startPerf,
+        totalDuration: range.totalDuration,
+      });
+      lastElapsed = elapsed;
       drawAtElapsed(lastElapsed);
 
       if (elapsed >= range.totalDuration) {

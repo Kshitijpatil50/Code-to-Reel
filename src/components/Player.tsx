@@ -47,6 +47,12 @@ import {
   formatTimecode,
   locateTimeInTimeline,
 } from '../lib/timeline';
+import {
+  computeAudioSyncedSegmentTime,
+  computeWebSpeechSyncedTime,
+  shouldHoldClockForAudio,
+  sliceNarrationFromOffset,
+} from '../lib/voiceSync';
 import { AskDirector } from './AskDirector';
 import { CaptionStyleMenu } from './CaptionStyleMenu';
 import { ChaptersDrawer } from './ChaptersDrawer';
@@ -83,10 +89,12 @@ export function Player({
   const rafRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number>(0);
   const pendingSeekRef = useRef<number | null>(null);
+  const bufferWaitStartRef = useRef<number | null>(null);
   const speechTokenRef = useRef<number>(0);
   const lastSavedResumeRef = useRef<number>(0);
   const prevCacheKeyRef = useRef<string>(film.cacheKey);
 
+  const [realDurations, setRealDurations] = useState<Record<string, number>>({});
   const [isPlaying, setIsPlaying] = useState(false);
   const [globalTime, setGlobalTime] = useState(0);
   const [speedIndex, setSpeedIndex] = useState(1);
@@ -131,9 +139,22 @@ export function Player({
   const speed = SPEEDS[speedIndex];
   const scenes = film.screenplay.scenes;
 
+  const effectiveAudioClips = useMemo(() => {
+    const keys = Object.keys(realDurations);
+    if (keys.length === 0) return film.audioClips;
+    const merged = { ...film.audioClips };
+    for (const sceneId of keys) {
+      const clip = merged[sceneId];
+      if (clip && realDurations[sceneId] > 0) {
+        merged[sceneId] = { ...clip, durationSeconds: realDurations[sceneId] };
+      }
+    }
+    return merged;
+  }, [film.audioClips, realDurations]);
+
   const timeline = useMemo(
-    () => buildTimelineMap(scenes, film.audioClips, film.audioMode),
-    [scenes, film.audioClips, film.audioMode],
+    () => buildTimelineMap(scenes, effectiveAudioClips, film.audioMode),
+    [scenes, effectiveAudioClips, film.audioMode],
   );
   const availableSceneTypes = useMemo(
     () => new Set<string>(scenes.map((s) => s.visual.type)),
@@ -389,6 +410,7 @@ export function Player({
   const stopAllAudio = useCallback(() => {
     speechTokenRef.current += 1;
     pendingSeekRef.current = null;
+    bufferWaitStartRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
     }
@@ -401,6 +423,7 @@ export function Player({
   useEffect(() => {
     stopAllAudio();
     loadedAudioSceneRef.current = null;
+    setRealDurations({});
     if (audioRef.current && audioRef.current.hasAttribute('src')) {
       audioRef.current.removeAttribute('src');
       audioRef.current.load();
@@ -416,7 +439,7 @@ export function Player({
       if (!seg || !scene) return;
 
       if (film.audioMode === 'gemini') {
-        const clip = film.audioClips[scene.id];
+        const clip = effectiveAudioClips[scene.id];
         const audio = audioRef.current;
         if (!clip || !audio) return;
 
@@ -428,6 +451,7 @@ export function Player({
           Math.max(0, clip.durationSeconds - 0.05),
         );
 
+        bufferWaitStartRef.current = performance.now();
         if (loadedAudioSceneRef.current !== scene.id) {
           loadedAudioSceneRef.current = scene.id;
           pendingSeekRef.current = desiredSeek;
@@ -435,7 +459,15 @@ export function Player({
           audio.load();
         } else if (audio.readyState >= 1) {
           pendingSeekRef.current = null;
-          audio.currentTime = desiredSeek;
+          if (Math.abs(audio.currentTime - desiredSeek) > 0.08) {
+            try {
+              audio.currentTime = desiredSeek;
+            } catch {
+              pendingSeekRef.current = desiredSeek;
+            }
+          } else {
+            bufferWaitStartRef.current = null;
+          }
         } else {
           pendingSeekRef.current = desiredSeek;
         }
@@ -443,6 +475,7 @@ export function Player({
         audio.muted = isMutedRef.current;
         audio.playbackRate = speedRef.current;
         audio.play().catch((err: unknown) => {
+          bufferWaitStartRef.current = null;
           if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
             return;
           }
@@ -450,10 +483,13 @@ export function Player({
         });
       } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         if (isMutedRef.current) return;
-        // Whole-film Web Speech API fallback (never mixes voices with Gemini audio)
+        // Whole-film Web Speech API fallback (resumes from active sentence & syncs via word boundaries)
         const token = ++speechTokenRef.current;
         window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(scene.narration);
+        const cues = buildCaptionCues(scene.narration, seg.duration);
+        const slice = sliceNarrationFromOffset(cues, localOffsetSeconds, scene.narration);
+        const spokenText = slice.text;
+        const utter = new SpeechSynthesisUtterance(spokenText);
         const chosenVoice = speechVoicesRef.current.find(
           (v) => v.voiceURI === selectedVoiceUriRef.current,
         );
@@ -464,6 +500,23 @@ export function Player({
           utter.lang = 'en-US';
         }
         utter.rate = speedRef.current;
+        utter.onboundary = (ev) => {
+          if (speechTokenRef.current !== token) return;
+          if (!isPlayingRef.current || activeIndexRef.current !== sceneIdx) return;
+          if (typeof ev.charIndex !== 'number') return;
+          const syncedTime = computeWebSpeechSyncedTime(
+            seg.startTime,
+            seg.duration,
+            slice.startSeconds,
+            ev.charIndex,
+            spokenText.length,
+          );
+          const capped = Math.min(syncedTime, seg.endTime - Math.min(0.15, seg.duration * 0.02));
+          if (Math.abs(globalTimeRef.current - capped) > 0.12) {
+            globalTimeRef.current = capped;
+            setGlobalTime(capped);
+          }
+        };
         utter.onend = () => {
           if (speechTokenRef.current !== token) return;
           if (!isPlayingRef.current) return;
@@ -488,7 +541,7 @@ export function Player({
         window.speechSynthesis.speak(utter);
       }
     },
-    [film.audioClips, film.audioMode, scenes, timeline],
+    [effectiveAudioClips, film.audioMode, scenes, timeline],
   );
 
   // Stop audio on unmount
@@ -536,15 +589,34 @@ export function Player({
       let next = prev + dt;
 
       if (film.audioMode === 'gemini') {
+        const isLoadedScene = Boolean(audio && loadedAudioSceneRef.current === seg.sceneId);
+        const waitMs = bufferWaitStartRef.current !== null ? now - bufferWaitStartRef.current : 0;
+        const holdForAudio =
+          Boolean(effectiveAudioClips[seg.sceneId]) &&
+          shouldHoldClockForAudio({
+            isPendingSeek: pendingSeekRef.current !== null,
+            isLoadedScene,
+            audioPaused: audio ? audio.paused : true,
+            audioEnded: audio ? audio.ended : true,
+            audioReadyState: audio ? audio.readyState : 0,
+            bufferWaitMs: waitMs,
+          });
+
+        if (holdForAudio) {
+          rafRef.current = requestAnimationFrame(step);
+          return;
+        }
+
         if (
           audio &&
           !audio.paused &&
           !audio.ended &&
           pendingSeekRef.current === null &&
-          loadedAudioSceneRef.current === seg.sceneId &&
+          isLoadedScene &&
           Number.isFinite(audio.currentTime)
         ) {
-          next = seg.startTime + Math.min(audio.currentTime, seg.duration);
+          bufferWaitStartRef.current = null;
+          next = computeAudioSyncedSegmentTime(seg.startTime, seg.duration, audio.currentTime);
         }
       } else if (hasWebSpeech && !isMutedRef.current) {
         // Hold at 98% of the active scene until speechSynthesis utter.onend advances the chapter
@@ -589,7 +661,7 @@ export function Player({
         rafRef.current = null;
       }
     };
-  }, [film.audioMode, isPlaying, playSceneAudio, stopAllAudio, timeline]);
+  }, [effectiveAudioClips, film.audioMode, isPlaying, playSceneAudio, stopAllAudio, timeline]);
 
   const togglePlay = useCallback(() => {
     setAudioHint(null);
@@ -958,6 +1030,17 @@ export function Player({
         preload="auto"
         onLoadedMetadata={(e) => {
           const audio = e.currentTarget;
+          const loadedId = loadedAudioSceneRef.current;
+          if (loadedId && Number.isFinite(audio.duration) && audio.duration > 0.2) {
+            const stored = film.audioClips[loadedId]?.durationSeconds ?? 0;
+            if (Math.abs(audio.duration - stored) > 0.05) {
+              setRealDurations((prev) =>
+                prev[loadedId] && Math.abs(prev[loadedId] - audio.duration) < 0.02
+                  ? prev
+                  : { ...prev, [loadedId]: audio.duration },
+              );
+            }
+          }
           if (pendingSeekRef.current !== null) {
             const seek = pendingSeekRef.current;
             pendingSeekRef.current = null;
@@ -969,12 +1052,26 @@ export function Player({
           }
           audio.playbackRate = speedRef.current;
         }}
+        onCanPlay={() => {
+          if (pendingSeekRef.current === null) {
+            bufferWaitStartRef.current = null;
+          }
+        }}
+        onSeeked={() => {
+          bufferWaitStartRef.current = null;
+        }}
         onError={() => {
+          bufferWaitStartRef.current = null;
+          pendingSeekRef.current = null;
           setAudioHint('Narration clip could not load; continuing silently.');
         }}
         onEnded={() => {
           if (!isPlayingRef.current) return;
-          const nextIdx = activeIndexRef.current + 1;
+          const endedIdx = activeIndexRef.current;
+          const activeSeg = timeline.segments[endedIdx];
+          if (!activeSeg || loadedAudioSceneRef.current !== activeSeg.sceneId) return;
+          bufferWaitStartRef.current = null;
+          const nextIdx = endedIdx + 1;
           if (nextIdx < timeline.segments.length) {
             const nextSeg = timeline.segments[nextIdx];
             globalTimeRef.current = nextSeg.startTime;
