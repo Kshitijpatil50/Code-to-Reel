@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AppError,
   ExampleSummary,
@@ -27,8 +27,11 @@ import {
 import { ClapperLoader } from './components/ClapperLoader';
 import { ErrorSlate } from './components/ErrorSlate';
 import { ManifestDrawer } from './components/ManifestDrawer';
-import { Player } from './components/Player';
 import { SlateHome } from './components/SlateHome';
+
+const Player = lazy(() =>
+  import('./components/Player').then((m) => ({ default: m.Player })),
+);
 
 type AppView = 'home' | 'loading' | 'player' | 'error';
 
@@ -483,19 +486,29 @@ export default function App() {
       )}
 
       {view === 'player' && activeFilm && (
-        <Player
-          film={activeFilm}
-          exampleId={activeExampleId}
-          initialChapter={playerDeepLink.chapter}
-          initialTimeSeconds={playerDeepLink.timeSeconds}
-          onSwitchCutLength={handleSwitchCutLength}
-          onExit={() => {
-            setView('home');
-            setActiveFilm(null);
-            setActiveExampleId(undefined);
-            setPlayerDeepLink({});
-          }}
-        />
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen w-full items-center justify-center paper-charcoal text-[#f3ecdc]">
+              <p className="font-mono text-xs uppercase tracking-[0.2em] opacity-70">
+                Loading screening room...
+              </p>
+            </div>
+          }
+        >
+          <Player
+            film={activeFilm}
+            exampleId={activeExampleId}
+            initialChapter={playerDeepLink.chapter}
+            initialTimeSeconds={playerDeepLink.timeSeconds}
+            onSwitchCutLength={handleSwitchCutLength}
+            onExit={() => {
+              setView('home');
+              setActiveFilm(null);
+              setActiveExampleId(undefined);
+              setPlayerDeepLink({});
+            }}
+          />
+        </Suspense>
       )}
 
       {view === 'error' && errorState && (

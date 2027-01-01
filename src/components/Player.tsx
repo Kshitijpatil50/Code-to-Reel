@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -30,7 +30,6 @@ import {
 } from '../lib/captionStyle';
 import { buildFilmShareUrl } from '../lib/deepLink';
 import { downloadMarkdownNotes, downloadSrtCaptions } from '../lib/exportFormats';
-import { downloadScreenplayJson, downloadStandaloneHtml } from '../lib/exportHtml';
 import { parsePackedContextFiles } from '../lib/filePreview';
 import {
   loadFilmSession,
@@ -54,7 +53,10 @@ import { ChaptersDrawer } from './ChaptersDrawer';
 import { GraphNodePopover, type GraphNodeInspectorData } from './GraphNodePopover';
 import { ManifestDrawer } from './ManifestDrawer';
 import { SceneStage } from './scenes/SceneStage';
-import { VideoExportModal } from './VideoExportModal';
+
+const VideoExportModal = lazy(() =>
+  import('./VideoExportModal').then((m) => ({ default: m.VideoExportModal })),
+);
 
 interface PlayerProps {
   film: FilmPayload;
@@ -1151,7 +1153,9 @@ export function Player({
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      downloadScreenplayJson(film);
+                      import('../lib/exportHtml').then(({ downloadScreenplayJson }) => {
+                        downloadScreenplayJson(film);
+                      });
                       setShowExportMenu(false);
                     }}
                     className="px-4 py-2 text-[11px] font-bold uppercase tracking-[0.12em] text-[#141311] hover:bg-[#e6a829] cursor-pointer text-left"
@@ -1165,7 +1169,10 @@ export function Player({
                     onClick={() => {
                       setShowExportMenu(false);
                       setExportingHtml(true);
-                      downloadStandaloneHtml(film, captionStyle)
+                      import('../lib/exportHtml')
+                        .then(({ downloadStandaloneHtml }) =>
+                          downloadStandaloneHtml(film, captionStyle),
+                        )
                         .catch(() => {
                           setAudioHint('Could not bundle offline HTML export.');
                         })
@@ -1925,14 +1932,16 @@ export function Player({
       )}
 
       {showVideoExport && (
-        <VideoExportModal
-          film={film}
-          timeline={timeline}
-          activeChapterIndex={located.segmentIndex}
-          initialShowCaptions={showCaptions}
-          captionStyle={captionStyle}
-          onClose={() => setShowVideoExport(false)}
-        />
+        <Suspense fallback={null}>
+          <VideoExportModal
+            film={film}
+            timeline={timeline}
+            activeChapterIndex={located.segmentIndex}
+            initialShowCaptions={showCaptions}
+            captionStyle={captionStyle}
+            onClose={() => setShowVideoExport(false)}
+          />
+        </Suspense>
       )}
     </main>
   );
