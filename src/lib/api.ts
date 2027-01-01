@@ -10,9 +10,48 @@ import type {
 } from '../../shared/types.ts';
 import { ReelError } from './ingest.ts';
 
+const API_TIMEOUT_MS = {
+  config: 8_000,
+  cache: 10_000,
+  screenplay: 55_000,
+  speech: 24_000,
+  ask: 35_000,
+} as const;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  callerSignal?: AbortSignal,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, 'TimeoutError'));
+  }, timeoutMs);
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason ?? new DOMException('Request aborted', 'AbortError'));
+  };
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      clearTimeout(timer);
+      throw callerSignal.reason ?? new DOMException('Request aborted', 'AbortError');
+    }
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
+}
+
 export async function fetchPublicConfig(): Promise<PublicAppConfig | null> {
   try {
-    const res = await fetch('/api/config');
+    const res = await fetchWithTimeout('/api/config', {}, API_TIMEOUT_MS.config);
     if (!res.ok) return null;
     return (await res.json()) as PublicAppConfig;
   } catch {
@@ -25,14 +64,18 @@ export async function checkFilmCache(
   repo: string,
   sha: string,
   lengthPreset?: FilmLengthPreset,
+  signal?: AbortSignal,
 ): Promise<FilmPayload | null> {
   try {
     const query =
       lengthPreset && lengthPreset !== 'standard'
         ? `?preset=${encodeURIComponent(lengthPreset)}`
         : '';
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `/api/film-cache/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(sha)}${query}`,
+      {},
+      API_TIMEOUT_MS.cache,
+      signal,
     );
     if (!res.ok) return null;
     const data = (await res.json()) as { found: boolean; film?: FilmPayload };
@@ -72,7 +115,8 @@ export async function persistFilmCache(film: FilmPayload): Promise<void> {
 
 export async function requestScreenplay(
   ingest: IngestResult,
-  lengthPreset: FilmLengthPreset = 'standard',
+  lengthPreset: FilmLengthPreset = 'brief',
+  signal?: AbortSignal,
 ): Promise<
   | { cacheHit: true; cacheKey: string; film: FilmPayload }
   | {
@@ -82,26 +126,31 @@ export async function requestScreenplay(
       validation: ScreenplayValidationReport;
     }
 > {
-  const res = await fetch('/api/screenplay', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      meta: ingest.meta,
-      treePaths: ingest.treePaths,
-      commits: ingest.commits,
-      edges: ingest.edges,
-      stats: ingest.stats,
-      packedFiles: ingest.packedFiles.map((f) => ({
-        path: f.path,
-        totalLines: f.totalLines,
-        packedLines: f.packedLines,
-        truncated: f.truncated,
-        lines: f.lines,
-      })),
-      packedContext: ingest.packedContext,
-      lengthPreset,
-    }),
-  });
+  const res = await fetchWithTimeout(
+    '/api/screenplay',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        meta: ingest.meta,
+        treePaths: ingest.treePaths,
+        commits: ingest.commits,
+        edges: ingest.edges,
+        stats: ingest.stats,
+        packedFiles: ingest.packedFiles.map((f) => ({
+          path: f.path,
+          totalLines: f.totalLines,
+          packedLines: f.packedLines,
+          truncated: f.truncated,
+          lines: f.lines,
+        })),
+        packedContext: ingest.packedContext,
+        lengthPreset,
+      }),
+    },
+    API_TIMEOUT_MS.screenplay,
+    signal,
+  );
 
   const data = (await res.json().catch(() => ({}))) as {
     errorKind?: string;
@@ -161,17 +210,23 @@ export async function requestSpeechClip(
   cacheKey: string,
   sceneId: string,
   text: string,
+  signal?: AbortSignal,
 ): Promise<{
   clip: SceneAudioClip;
   provider?: 'gnani' | 'gemini';
   voiceLabel?: string;
   quotaExhausted?: boolean;
 }> {
-  const res = await fetch('/api/speech', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cacheKey, sceneId, text }),
-  });
+  const res = await fetchWithTimeout(
+    '/api/speech',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cacheKey, sceneId, text }),
+    },
+    API_TIMEOUT_MS.speech,
+    signal,
+  );
 
   const data = (await res.json().catch(() => ({}))) as {
     clip?: SceneAudioClip;
@@ -202,11 +257,15 @@ export async function askDirector(input: {
   treePaths: string[];
   packedContext: string;
 }): Promise<AskDirectorResponse> {
-  const res = await fetch('/api/ask', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  });
+  const res = await fetchWithTimeout(
+    '/api/ask',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    API_TIMEOUT_MS.ask,
+  );
 
   const data = (await res.json().catch(() => ({}))) as Partial<AskDirectorResponse> & { error?: string };
   if (!res.ok) {

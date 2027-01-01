@@ -90,7 +90,9 @@ async function decodeSceneClip(
     if (clip.audioBase64) {
       rawBuffer = base64ToArrayBuffer(clip.audioBase64);
     } else if (clip.audioUrl) {
-      const res = await fetch(clip.audioUrl);
+      const res = await fetch(clip.audioUrl, {
+        signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(10_000) : undefined,
+      });
       if (!res.ok) return null;
       rawBuffer = await res.arrayBuffer();
     } else {
@@ -189,7 +191,10 @@ export async function startVideoRecording(
     try {
       audioCtx = new AudioContext();
       if (audioCtx.state === 'suspended') {
-        await audioCtx.resume().catch(() => {});
+        await Promise.race([
+          audioCtx.resume().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 800)),
+        ]);
       }
       audioDest = audioCtx.createMediaStreamDestination();
 
@@ -331,15 +336,27 @@ export async function startVideoRecording(
 
   const chunks: BlobPart[] = [];
   let rafId: number | null = null;
+  let heartbeatId: number | null = null;
+  let stopSafetyTimer: number | null = null;
   let finished = false;
   let cancelled = false;
+  let stopRequested = false;
   let startPerf = 0;
   let lastElapsed = 0;
+  let lastTickPerf = 0;
 
   const cleanup = () => {
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
+    }
+    if (heartbeatId !== null) {
+      window.clearInterval(heartbeatId);
+      heartbeatId = null;
+    }
+    if (stopSafetyTimer !== null) {
+      window.clearTimeout(stopSafetyTimer);
+      stopSafetyTimer = null;
     }
     for (const src of scheduledSources) {
       try {
@@ -376,21 +393,33 @@ export async function startVideoRecording(
     range.segmentIndices[0] ?? 0,
   );
 
-  const done = new Promise<VideoExportResult | null>((resolve, reject) => {
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0 && !cancelled) {
-        chunks.push(ev.data);
+  let finalizeExport: (() => void) | null = null;
+
+  const requestSafeStop = () => {
+    if (finished || stopRequested) return;
+    stopRequested = true;
+    try {
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      } else if (finalizeExport) {
+        finalizeExport();
+        return;
       }
-    };
+    } catch {
+      if (finalizeExport) {
+        finalizeExport();
+        return;
+      }
+    }
+    stopSafetyTimer = window.setTimeout(() => {
+      if (!finished && finalizeExport) {
+        finalizeExport();
+      }
+    }, 2500);
+  };
 
-    recorder.onerror = () => {
-      if (finished) return;
-      finished = true;
-      cleanup();
-      reject(new Error('Video recording encountered a browser encoder error.'));
-    };
-
-    recorder.onstop = () => {
+  const done = new Promise<VideoExportResult | null>((resolve, reject) => {
+    const finishNow = () => {
       if (finished) return;
       finished = true;
       cleanup();
@@ -413,44 +442,67 @@ export async function startVideoRecording(
         height: preset.height,
       });
     };
+    finalizeExport = finishNow;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0 && !cancelled) {
+        chunks.push(ev.data);
+      }
+    };
+
+    recorder.onerror = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      reject(new Error('Video recording encountered a browser encoder error.'));
+    };
+
+    recorder.onstop = finishNow;
 
     startPerf = performance.now();
+    lastTickPerf = startPerf;
     recorder.start(250);
 
-    const tick = (now: number) => {
-      if (finished || cancelled) return;
+    const stepAt = (now: number) => {
+      if (finished || cancelled || stopRequested) return;
+      lastTickPerf = now;
       const elapsed = (now - startPerf) / 1000;
       lastElapsed = Math.min(elapsed, range.totalDuration);
       drawAtElapsed(lastElapsed);
 
       if (elapsed >= range.totalDuration) {
-        if (recorder.state !== 'inactive') {
-          recorder.stop();
-        }
-        return;
+        requestSafeStop();
       }
-      rafId = requestAnimationFrame(tick);
     };
+
+    const tick = (now: number) => {
+      if (finished || cancelled || stopRequested) return;
+      stepAt(now);
+      if (!finished && !cancelled && !stopRequested) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    // Fallback heartbeat keeps frames & progress advancing when rAF is throttled in background tabs
+    heartbeatId = window.setInterval(() => {
+      if (finished || cancelled || stopRequested) return;
+      const now = performance.now();
+      if (now - lastTickPerf >= 180) {
+        stepAt(now);
+      }
+    }, 200);
 
     rafId = requestAnimationFrame(tick);
   });
 
   const stop = () => {
-    if (finished) return;
-    if (recorder.state !== 'inactive') {
-      recorder.stop();
-    }
+    requestSafeStop();
   };
 
   const cancel = () => {
     if (finished) return;
     cancelled = true;
-    if (recorder.state !== 'inactive') {
-      recorder.stop();
-    } else {
-      finished = true;
-      cleanup();
-    }
+    requestSafeStop();
   };
 
   return { stop, cancel, done };

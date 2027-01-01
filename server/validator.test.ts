@@ -790,3 +790,44 @@ test('server cache normalizes audio clip whitespace and caches screenplays and a
   );
   assert.equal(getCachedScreenplay('test__screenplay__cache')?.screenplay.title, 'T');
 });
+
+test('trimPackedContextToBudget keeps complete file blocks and brief budget uses fewer tokens than deep', async () => {
+  const { getScreenplayPromptBudget, trimPackedContextToBudget } = await import('./prompts.ts');
+
+  const briefBudget = getScreenplayPromptBudget('brief');
+  const standardBudget = getScreenplayPromptBudget('standard');
+  const deepBudget = getScreenplayPromptBudget('deep');
+
+  assert.ok(briefBudget.maxContextChars < standardBudget.maxContextChars);
+  assert.ok(standardBudget.maxContextChars < deepBudget.maxContextChars);
+  assert.ok(briefBudget.maxTokens < deepBudget.maxTokens);
+  assert.equal(briefBudget.thinkingLevel, 'low');
+
+  const blockA = '=== FILE: README.md (2 lines) ===\n  1 | # Hello\n  2 | Core overview.';
+  const blockB = '=== FILE: src/index.ts (2 lines) ===\n  1 | export const a = 1;\n  2 | export const b = 2;';
+  const blockC = `=== FILE: src/extra.ts (40 lines) ===\n${Array.from({ length: 40 }, (_, i) => `  ${i + 1} | const v${i} = ${i};`).join('\n')}`;
+  const packed = [blockA, blockB, blockC].join('\n\n');
+
+  const trimmed = trimPackedContextToBudget(packed, 220);
+  assert.ok(trimmed.includedPaths?.has('README.md'));
+  assert.ok(trimmed.includedPaths?.has('src/index.ts'));
+  assert.equal(trimmed.includedPaths?.has('src/extra.ts'), false);
+  assert.ok(trimmed.context.includes('2|export const b = 2;'));
+  assert.equal(trimmed.context.includes('src/extra.ts'), false);
+});
+
+test('withRetry stops retrying after one retry on timeout errors', async () => {
+  let attempts = 0;
+  await assert.rejects(
+    () =>
+      withRetry(
+        async () => {
+          attempts += 1;
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+        3,
+        10,
+      ),
+  );
+  assert.equal(attempts, 2);
+});

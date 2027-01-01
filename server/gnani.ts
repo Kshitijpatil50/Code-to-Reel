@@ -63,13 +63,34 @@ export interface GnaniRuntimeConfig {
 export class GnaniTtsError extends Error {
   readonly status: number;
   readonly upstreamBlocked: boolean;
+  readonly isTimeout: boolean;
 
-  constructor(message: string, status = 502, upstreamBlocked = false) {
+  constructor(message: string, status = 502, upstreamBlocked = false, isTimeout = false) {
     super(redactGnaniSecrets(message));
     this.name = 'GnaniTtsError';
     this.status = status;
     this.upstreamBlocked = upstreamBlocked;
+    this.isTimeout = isTimeout;
   }
+}
+
+const CHAT_BLOCKED_TTL_MS = 10 * 60 * 1000;
+let chatUpstreamBlockedUntilMs = 0;
+
+export function isGnaniChatUpstreamBlocked(nowMs: number = Date.now()): boolean {
+  return nowMs < chatUpstreamBlockedUntilMs;
+}
+
+export function resetGnaniChatUpstreamBlock(): void {
+  chatUpstreamBlockedUntilMs = 0;
+}
+
+function isAbortTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { name?: string; message?: string };
+  if (record.name === 'TimeoutError' || record.name === 'AbortError') return true;
+  const msg = String(record.message ?? '').toLowerCase();
+  return msg.includes('timed out') || msg.includes('aborted due to timeout');
 }
 
 function isHtmlFirewallResponse(status: number, bodyText: string, contentType: string): boolean {
@@ -293,8 +314,13 @@ export async function synthesizeGnaniSpeech(
       signal: AbortSignal.timeout(SERVER_CONFIG.gnani.requestTimeoutMs),
     });
   } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : 'Network error calling Gnani TTS.';
-    throw new GnaniTtsError(redactGnaniSecrets(rawMsg, config.apiKey), 502);
+    const timedOut = isAbortTimeoutError(err);
+    const rawMsg = timedOut
+      ? 'Gnani TTS request timed out.'
+      : err instanceof Error
+        ? err.message
+        : 'Network error calling Gnani TTS.';
+    throw new GnaniTtsError(redactGnaniSecrets(rawMsg, config.apiKey), timedOut ? 504 : 502, false, timedOut);
   }
 
   if (!response.ok) {
@@ -468,8 +494,13 @@ export async function generateGnaniChatJson(
         signal: AbortSignal.timeout(SERVER_CONFIG.gnani.chatTimeoutMs),
       });
     } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : 'Network error calling Gnani LLM.';
-      throw new GnaniApiError(redactGnaniSecrets(rawMsg, apiKey), 502);
+      const timedOut = isAbortTimeoutError(err);
+      const rawMsg = timedOut
+        ? 'Gnani LLM request timed out.'
+        : err instanceof Error
+          ? err.message
+          : 'Network error calling Gnani LLM.';
+      throw new GnaniApiError(redactGnaniSecrets(rawMsg, apiKey), timedOut ? 504 : 502, false, timedOut);
     }
   };
 
@@ -485,13 +516,21 @@ export async function generateGnaniChatJson(
     ) {
       response = await sendRequest(true);
     } else {
-      throw formatGnaniHttpError('LLM', response, errText, apiKey);
+      const formatted = formatGnaniHttpError('LLM', response, errText, apiKey);
+      if (formatted.upstreamBlocked) {
+        chatUpstreamBlockedUntilMs = Date.now() + CHAT_BLOCKED_TTL_MS;
+      }
+      throw formatted;
     }
   }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw formatGnaniHttpError('LLM', response, errText, apiKey);
+    const formatted = formatGnaniHttpError('LLM', response, errText, apiKey);
+    if (formatted.upstreamBlocked) {
+      chatUpstreamBlockedUntilMs = Date.now() + CHAT_BLOCKED_TTL_MS;
+    }
+    throw formatted;
   }
 
   const json = await response.json().catch(() => null);

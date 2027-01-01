@@ -36,6 +36,7 @@ import {
   buildAskDirectorPrompt,
   buildRepairPrompt,
   buildScreenplayPrompt,
+  getScreenplayPromptBudget,
 } from './server/prompts.ts';
 import { finalizeScreenplay, validateScreenplay } from './server/validator.ts';
 import {
@@ -58,6 +59,7 @@ import {
   getActiveTextDescriptor,
   getActiveTtsDescriptor,
   isGnaniAuthError,
+  isGnaniChatUpstreamBlocked,
   isGnaniQuotaError,
   isGnaniUpstreamBlockedError,
   resolveGnaniConfig,
@@ -318,31 +320,35 @@ async function startServer() {
         return interaction.output_text?.trim() ?? '';
       };
 
+      const promptBudget = getScreenplayPromptBudget(lengthPreset);
+      const hasGeminiFallback = Boolean(process.env.GEMINI_API_KEY?.trim());
+      const useGeminiDirect = textProvider === 'gnani' && hasGeminiFallback && isGnaniChatUpstreamBlocked();
+
       const rawText = await withRetry(
         async () => {
-          if (textProvider === 'gnani') {
+          if (textProvider === 'gnani' && !useGeminiDirect) {
             try {
               return await generateGnaniChatJson({
                 systemInstruction: SCREENPLAY_SYSTEM_INSTRUCTION,
                 prompt,
                 schemaName: 'screenplay',
                 schema: SCREENPLAY_JSON_SCHEMA as Record<string, unknown>,
-                maxTokens: 8192,
+                maxTokens: promptBudget.maxTokens,
                 temperature: 0.35,
                 reasoningEffort: 'none',
               });
             } catch (gnaniErr) {
-              if (isGnaniUpstreamBlockedError(gnaniErr) && process.env.GEMINI_API_KEY?.trim()) {
+              if (isGnaniUpstreamBlockedError(gnaniErr) && hasGeminiFallback) {
                 console.warn('Gnani LLM endpoint blocked by upstream firewall (403); falling back to Gemini.');
-                return runGeminiScreenplay(prompt, 'medium');
+                return runGeminiScreenplay(prompt, promptBudget.thinkingLevel);
               }
               throw gnaniErr;
             }
           }
-          return runGeminiScreenplay(prompt, 'medium');
+          return runGeminiScreenplay(prompt, promptBudget.thinkingLevel);
         },
-        2,
-        1000,
+        1,
+        600,
       );
 
       if (!rawText) {
@@ -390,17 +396,17 @@ async function startServer() {
 
         try {
           const repairText =
-            textProvider === 'gnani'
+            textProvider === 'gnani' && !(hasGeminiFallback && isGnaniChatUpstreamBlocked())
               ? await generateGnaniChatJson({
                   systemInstruction: SCREENPLAY_SYSTEM_INSTRUCTION,
                   prompt: repairPrompt,
                   schemaName: 'screenplay',
                   schema: SCREENPLAY_JSON_SCHEMA as Record<string, unknown>,
-                  maxTokens: 8192,
+                  maxTokens: promptBudget.maxTokens,
                   temperature: 0.2,
                   reasoningEffort: 'none',
                 }).catch((gnaniErr) => {
-                  if (isGnaniUpstreamBlockedError(gnaniErr) && process.env.GEMINI_API_KEY?.trim()) {
+                  if (isGnaniUpstreamBlockedError(gnaniErr) && hasGeminiFallback) {
                     return runGeminiScreenplay(repairPrompt, 'low');
                   }
                   throw gnaniErr;
@@ -706,18 +712,19 @@ async function startServer() {
         return interaction.output_text?.trim() ?? '';
       };
 
+      const hasGeminiAskFallback = Boolean(process.env.GEMINI_API_KEY?.trim());
       const rawText =
-        textProvider === 'gnani'
+        textProvider === 'gnani' && !(hasGeminiAskFallback && isGnaniChatUpstreamBlocked())
           ? await generateGnaniChatJson({
               systemInstruction: ASK_DIRECTOR_SYSTEM_INSTRUCTION,
               prompt,
               schemaName: 'ask_director',
               schema: ASK_DIRECTOR_JSON_SCHEMA as Record<string, unknown>,
-              maxTokens: 2048,
+              maxTokens: 1024,
               temperature: 0.2,
               reasoningEffort: 'none',
             }).catch((gnaniErr) => {
-              if (isGnaniUpstreamBlockedError(gnaniErr) && process.env.GEMINI_API_KEY?.trim()) {
+              if (isGnaniUpstreamBlockedError(gnaniErr) && hasGeminiAskFallback) {
                 console.warn('Gnani LLM endpoint blocked by upstream firewall (403); falling back to Gemini.');
                 return runGeminiAsk();
               }

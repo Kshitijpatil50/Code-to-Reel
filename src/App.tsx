@@ -41,7 +41,7 @@ export default function App() {
   const [examples, setExamples] = useState<ExampleSummary[]>([]);
   // Optional GitHub token kept strictly in React memory (never persisted or sent to our server)
   const [githubToken, setGithubToken] = useState('');
-  const [lengthPreset, setLengthPreset] = useState<FilmLengthPreset>('standard');
+  const [lengthPreset, setLengthPreset] = useState<FilmLengthPreset>('brief');
   const [recentFilms, setRecentFilms] = useState<RecentFilmEntry[]>(() => loadRecentFilms());
 
   const [activeFilm, setActiveFilm] = useState<FilmPayload | null>(null);
@@ -68,6 +68,7 @@ export default function App() {
   });
 
   const abortFlagRef = useRef(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
   const lastIngestRef = useRef<IngestResult | null>(null);
   const initialDeepLinkRef = useRef<ParsedDeepLink | null>(null);
   const deepLinkConsumedRef = useRef(false);
@@ -105,6 +106,8 @@ export default function App() {
 
   const handleCancel = useCallback(() => {
     abortFlagRef.current += 1;
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
     setView('home');
   }, []);
 
@@ -112,6 +115,10 @@ export default function App() {
     async (ingest: IngestResult, runId: number, presetOverride?: FilmLengthPreset) => {
       const targetPreset = presetOverride ?? lengthPreset;
       lastIngestRef.current = ingest;
+
+      activeAbortRef.current?.abort();
+      const runController = new AbortController();
+      activeAbortRef.current = runController;
 
       setLoadingState({
         repoLabel: ingest.meta.fullName,
@@ -125,6 +132,7 @@ export default function App() {
         ingest.meta.repo,
         ingest.meta.commitSha,
         targetPreset,
+        runController.signal,
       );
       if (abortFlagRef.current !== runId) return;
       if (cached) {
@@ -145,7 +153,7 @@ export default function App() {
         commitSha: ingest.meta.commitSha,
       });
 
-      const scriptRes = await requestScreenplay(ingest, targetPreset);
+      const scriptRes = await requestScreenplay(ingest, targetPreset, runController.signal);
       if (abortFlagRef.current !== runId) return;
 
       if (scriptRes.cacheHit) {
@@ -160,32 +168,71 @@ export default function App() {
 
       const { screenplay, validation, cacheKey } = scriptRes;
 
-      // 3. Stage 4: Record narration clip per scene with configured TTS provider (Gnani Vachana or Gemini TTS).
-      // If any clip fails or hits quota, switch the WHOLE film to Web Speech API (never mix voices).
+      // 3. Stage 4: Record narration clips with bounded concurrency (2) matching server queue.
+      // If any clip fails or times out, abort siblings and switch the WHOLE film to Web Speech (never mix voices).
       const clips: Record<string, SceneAudioClip> = {};
       let audioMode: 'gemini' | 'webspeech' = 'gemini';
       let speechVoiceLabel: string | undefined;
+      let completedCount = 0;
+      let nextIndex = 0;
+      const speechController = new AbortController();
+      const onRunAbort = () => speechController.abort();
+      runController.signal.addEventListener('abort', onRunAbort, { once: true });
 
-      for (let i = 0; i < screenplay.scenes.length; i += 1) {
-        if (abortFlagRef.current !== runId) return;
-        const scene = screenplay.scenes[i];
+      const workerCount = Math.min(2, screenplay.scenes.length);
+      try {
         setLoadingState({
           repoLabel: ingest.meta.fullName,
-          phaseLabel: `Recording narration ${i + 1} of ${screenplay.scenes.length}`,
-          detail: scene.chapterTitle,
-          completed: i,
+          phaseLabel: `Recording narration 1 of ${screenplay.scenes.length}`,
+          detail: screenplay.scenes[0]?.chapterTitle,
+          completed: 0,
           total: screenplay.scenes.length,
           commitSha: ingest.meta.commitSha,
         });
 
-        try {
-          const speech = await requestSpeechClip(cacheKey, scene.id, scene.narration);
-          clips[scene.id] = speech.clip;
-          if (speech.voiceLabel) speechVoiceLabel = speech.voiceLabel;
-        } catch {
-          // Switch the entire film to Web Speech API so voices are never mixed
-          audioMode = 'webspeech';
-          break;
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIndex < screenplay.scenes.length) {
+              if (abortFlagRef.current !== runId || audioMode !== 'gemini' || speechController.signal.aborted) {
+                return;
+              }
+              const idx = nextIndex++;
+              const scene = screenplay.scenes[idx];
+              try {
+                const speech = await requestSpeechClip(
+                  cacheKey,
+                  scene.id,
+                  scene.narration,
+                  speechController.signal,
+                );
+                if (abortFlagRef.current !== runId || audioMode !== 'gemini') return;
+                clips[scene.id] = speech.clip;
+                if (speech.voiceLabel) speechVoiceLabel = speech.voiceLabel;
+                completedCount += 1;
+                setLoadingState({
+                  repoLabel: ingest.meta.fullName,
+                  phaseLabel:
+                    completedCount < screenplay.scenes.length
+                      ? `Recording narration ${completedCount + 1} of ${screenplay.scenes.length}`
+                      : `Finalizing ${screenplay.scenes.length} narration clips`,
+                  detail: scene.chapterTitle,
+                  completed: completedCount,
+                  total: screenplay.scenes.length,
+                  commitSha: ingest.meta.commitSha,
+                });
+              } catch {
+                // Switch the entire film to Web Speech API so voices are never mixed
+                audioMode = 'webspeech';
+                speechController.abort();
+                return;
+              }
+            }
+          }),
+        );
+      } finally {
+        runController.signal.removeEventListener('abort', onRunAbort);
+        if (activeAbortRef.current === runController) {
+          activeAbortRef.current = null;
         }
       }
 

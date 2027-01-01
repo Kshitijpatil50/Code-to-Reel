@@ -10,8 +10,10 @@ import {
   GnaniApiError,
   GnaniTtsError,
   isGnaniAuthError,
+  isGnaniChatUpstreamBlocked,
   isGnaniUpstreamBlockedError,
   redactGnaniSecrets,
+  resetGnaniChatUpstreamBlock,
   resolveGnaniConfig,
   resolveGnaniLanguage,
   resolveGnaniTextModel,
@@ -293,7 +295,10 @@ test('generateGnaniChatJson calls Evon v3.5 with X-API-Key-ID, json_schema fallb
   );
 });
 
-test('generateGnaniChatJson classifies Cloudflare HTML 403 blocks as upstreamBlocked without leaking HTML', async () => {
+test('generateGnaniChatJson classifies Cloudflare HTML 403 blocks as upstreamBlocked and caches block TTL', async () => {
+  resetGnaniChatUpstreamBlock();
+  assert.equal(isGnaniChatUpstreamBlocked(), false);
+
   const cfFetch = (async () =>
     new Response(
       '<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>Sorry, you have been blocked</body></html>',
@@ -318,6 +323,41 @@ test('generateGnaniChatJson classifies Cloudflare HTML 403 blocks as upstreamBlo
       assert.equal(isGnaniAuthError(err), false);
       assert.equal(err.message.toLowerCase().includes('<!doctype'), false);
       assert.ok(err.message.includes('upstream firewall'));
+      return true;
+    },
+  );
+
+  assert.equal(isGnaniChatUpstreamBlocked(), true);
+  resetGnaniChatUpstreamBlock();
+  assert.equal(isGnaniChatUpstreamBlocked(), false);
+});
+
+test('synthesizeGnaniSpeech marks Abort/Timeout errors as status 504 with isTimeout', async () => {
+  const timeoutFetch = (async () => {
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      synthesizeGnaniSpeech(
+        {
+          sceneId: 's-timeout',
+          text: 'Timeout test.',
+          config: {
+            endpoint: 'https://api.vachana.ai/api/v1/tts/inference',
+            apiKey: 'vach_timeout_test_123456',
+            model: 'timbre-v3.0',
+            voice: 'Shivani',
+            language: 'en-IN',
+            sampleRate: 24000,
+          },
+        },
+        timeoutFetch,
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof GnaniTtsError);
+      assert.equal(err.status, 504);
+      assert.equal(err.isTimeout, true);
       return true;
     },
   );

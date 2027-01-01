@@ -128,6 +128,15 @@ function isNonRetryableClientError(err: unknown): boolean {
   return status === 400 || status === 401 || status === 403 || status === 404;
 }
 
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { status?: number; code?: number; name?: string; message?: string; isTimeout?: boolean };
+  if (record.isTimeout === true || record.status === 504 || record.code === 504) return true;
+  if (record.name === 'TimeoutError' || record.name === 'AbortError') return true;
+  const msg = String(record.message ?? err).toLowerCase();
+  return msg.includes('timed out') || msg.includes('timeout') || msg.includes('aborted');
+}
+
 export async function withRetry<T>(
   fn: () => Promise<T>,
   maxRetries: number = SERVER_CONFIG.limits.ttsMaxRetries,
@@ -139,11 +148,12 @@ export async function withRetry<T>(
       return await fn();
     } catch (err) {
       attempt += 1;
-      // Fail fast on auth/key errors, invalid requests, or exhausted quota past one quick retry
+      // Fail fast on auth/key errors, invalid requests, exhausted quota, or repeated timeouts
       if (
         attempt > maxRetries ||
         isNonRetryableClientError(err) ||
-        (isQuotaError(err) && attempt > 1)
+        (isQuotaError(err) && attempt > 1) ||
+        (isTimeoutError(err) && attempt > 1)
       ) {
         throw err;
       }

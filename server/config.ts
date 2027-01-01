@@ -22,8 +22,8 @@ export const SERVER_CONFIG = {
     defaultLanguage: 'en-IN',
     sampleRate: 24000,
     maxTextLength: 2048,
-    requestTimeoutMs: 25_000,
-    chatTimeoutMs: 60_000,
+    requestTimeoutMs: 15_000,
+    chatTimeoutMs: 35_000,
   },
   limits: {
     perIpFilmsPerHour: 6,
@@ -35,8 +35,8 @@ export const SERVER_CONFIG = {
     maxJsonBodySize: '4mb',
     maxFilmCacheBodySize: '25mb',
     ttsConcurrency: 2,
-    ttsMaxRetries: 3,
-    ttsRetryBaseMs: 800,
+    ttsMaxRetries: 2,
+    ttsRetryBaseMs: 500,
   },
   cache: {
     dir: path.resolve(process.cwd(), '.reel-cache'),
