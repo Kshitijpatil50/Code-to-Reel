@@ -1,4 +1,7 @@
+import os from 'os';
 import path from 'path';
+
+const isVercel = Boolean(process.env.VERCEL);
 
 export const SERVER_CONFIG = {
   models: {
@@ -39,7 +42,9 @@ export const SERVER_CONFIG = {
     ttsRetryBaseMs: 500,
   },
   cache: {
-    dir: path.resolve(process.cwd(), '.reel-cache'),
+    dir: isVercel
+      ? path.join(os.tmpdir(), '.reel-cache')
+      : path.resolve(process.cwd(), '.reel-cache'),
     examplesDir: path.resolve(process.cwd(), 'public', 'examples'),
     maxCachedFilms: 60,
     maxCachedClips: 300,

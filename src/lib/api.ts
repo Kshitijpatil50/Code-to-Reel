@@ -176,6 +176,15 @@ export async function requestScreenplay(
         details: data.details,
       });
     }
+    if (res.status === 404 && !data.error) {
+      throw new ReelError({
+        kind: 'server',
+        title: 'Backend API not deployed',
+        message: 'The /api/screenplay endpoint returned 404 on this host.',
+        nextStep:
+          'Deploy with the included Vercel API function (vercel.json + api/index.ts) and set GEMINI_API_KEY and/or GNANI_API_KEY in Environment Variables.',
+      });
+    }
     throw new ReelError({
       kind: 'server',
       title: 'Could not write screenplay',

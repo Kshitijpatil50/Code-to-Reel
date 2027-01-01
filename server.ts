@@ -3,6 +3,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import type {
   AskDirectorResponse,
   ExampleSummary,
@@ -93,7 +94,7 @@ function parseJsonSafe(rawText: string): unknown {
   return JSON.parse(fenced ? fenced[1] : trimmed);
 }
 
-async function startServer() {
+export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   const jsonParser = express.json({ limit: SERVER_CONFIG.limits.maxJsonBodySize });
@@ -838,6 +839,12 @@ async function startServer() {
     next(err);
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+
   // Dev uses Vite middleware; production serves dist/
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -864,7 +871,14 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server error:', err);
-  process.exit(1);
-});
+const isDirectEntry =
+  !process.env.VERCEL &&
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Fatal server error:', err);
+    process.exit(1);
+  });
+}
