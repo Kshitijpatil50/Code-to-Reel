@@ -14,6 +14,8 @@ export const SERVER_CONFIG = {
   },
   gnani: {
     endpoint: 'https://api.vachana.ai/api/v1/tts/inference',
+    chatEndpoint: 'https://api.vachana.ai/v1/chat/completions',
+    defaultTextModel: 'evon-v3.5',
     defaultModel: 'timbre-v3.0',
     /** Deep, calm baritone well-suited for documentary narration */
     defaultVoice: 'Arko',
@@ -21,6 +23,7 @@ export const SERVER_CONFIG = {
     sampleRate: 24000,
     maxTextLength: 2048,
     requestTimeoutMs: 25_000,
+    chatTimeoutMs: 60_000,
   },
   limits: {
     perIpFilmsPerHour: 6,

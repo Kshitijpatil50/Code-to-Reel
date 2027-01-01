@@ -54,10 +54,14 @@ import {
 import { ensurePlayableWav, ttsQueue, withRetry } from './server/audio.ts';
 import {
   buildTtsCacheVoiceKey,
+  generateGnaniChatJson,
+  getActiveTextDescriptor,
   getActiveTtsDescriptor,
   isGnaniAuthError,
   isGnaniQuotaError,
+  isGnaniUpstreamBlockedError,
   resolveGnaniConfig,
+  resolveTextProvider,
   resolveTtsProvider,
   synthesizeGnaniSpeech,
 } from './server/gnani.ts';
@@ -96,6 +100,7 @@ async function startServer() {
   // Narrow public configuration endpoint (never leaks keys or secrets)
   app.get('/api/config', (_req, res) => {
     const remaining = rateLimiter.getRemainingGlobal();
+    const activeText = getActiveTextDescriptor();
     const activeTts = getActiveTtsDescriptor();
     const config: PublicAppConfig = {
       limits: {
@@ -109,7 +114,7 @@ async function startServer() {
         packCharBudget: SHARED_LIMITS.defaultPackCharBudget,
       },
       models: {
-        text: SERVER_CONFIG.models.text,
+        text: activeText.model,
         tts: activeTts.model,
         voice: activeTts.voice,
         ttsProvider: activeTts.provider,
@@ -248,10 +253,11 @@ async function startServer() {
       return;
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    const textProvider = resolveTextProvider();
+    if (!textProvider) {
       res.status(503).json({
         errorKind: 'server',
-        error: 'Gemini API key is not configured on the server.',
+        error: 'No LLM API key (GNANI_API_KEY or GEMINI_API_KEY) is configured on the server.',
       });
       return;
     }
@@ -291,27 +297,54 @@ async function startServer() {
         lengthPreset,
       });
 
-      const interaction = await withRetry(
-        () =>
-          getAi().interactions.create({
-            model: SERVER_CONFIG.models.text,
-            system_instruction: SCREENPLAY_SYSTEM_INSTRUCTION,
-            input: prompt,
-            store: false,
-            generation_config: {
-              thinking_level: 'medium',
-            },
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: SCREENPLAY_JSON_SCHEMA,
-            },
-          }),
+      const runGeminiScreenplay = async (
+        inputPrompt: string,
+        thinkingLevel: 'low' | 'medium',
+      ): Promise<string> => {
+        const interaction = await getAi().interactions.create({
+          model: SERVER_CONFIG.models.text,
+          system_instruction: SCREENPLAY_SYSTEM_INSTRUCTION,
+          input: inputPrompt,
+          store: false,
+          generation_config: {
+            thinking_level: thinkingLevel,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: SCREENPLAY_JSON_SCHEMA,
+          },
+        });
+        return interaction.output_text?.trim() ?? '';
+      };
+
+      const rawText = await withRetry(
+        async () => {
+          if (textProvider === 'gnani') {
+            try {
+              return await generateGnaniChatJson({
+                systemInstruction: SCREENPLAY_SYSTEM_INSTRUCTION,
+                prompt,
+                schemaName: 'screenplay',
+                schema: SCREENPLAY_JSON_SCHEMA as Record<string, unknown>,
+                maxTokens: 8192,
+                temperature: 0.35,
+                reasoningEffort: 'none',
+              });
+            } catch (gnaniErr) {
+              if (isGnaniUpstreamBlockedError(gnaniErr) && process.env.GEMINI_API_KEY?.trim()) {
+                console.warn('Gnani LLM endpoint blocked by upstream firewall (403); falling back to Gemini.');
+                return runGeminiScreenplay(prompt, 'medium');
+              }
+              throw gnaniErr;
+            }
+          }
+          return runGeminiScreenplay(prompt, 'medium');
+        },
         2,
         1000,
       );
 
-      const rawText = interaction.output_text?.trim();
       if (!rawText) {
         res.status(502).json({
           errorKind: 'server',
@@ -356,22 +389,24 @@ async function startServer() {
         });
 
         try {
-          const repairInteraction = await getAi().interactions.create({
-            model: SERVER_CONFIG.models.text,
-            system_instruction: SCREENPLAY_SYSTEM_INSTRUCTION,
-            input: repairPrompt,
-            store: false,
-            generation_config: {
-              thinking_level: 'low',
-            },
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: SCREENPLAY_JSON_SCHEMA,
-            },
-          });
+          const repairText =
+            textProvider === 'gnani'
+              ? await generateGnaniChatJson({
+                  systemInstruction: SCREENPLAY_SYSTEM_INSTRUCTION,
+                  prompt: repairPrompt,
+                  schemaName: 'screenplay',
+                  schema: SCREENPLAY_JSON_SCHEMA as Record<string, unknown>,
+                  maxTokens: 8192,
+                  temperature: 0.2,
+                  reasoningEffort: 'none',
+                }).catch((gnaniErr) => {
+                  if (isGnaniUpstreamBlockedError(gnaniErr) && process.env.GEMINI_API_KEY?.trim()) {
+                    return runGeminiScreenplay(repairPrompt, 'low');
+                  }
+                  throw gnaniErr;
+                })
+              : await runGeminiScreenplay(repairPrompt, 'low');
 
-          const repairText = repairInteraction.output_text?.trim();
           if (repairText) {
             const repairedObj = parseJsonSafe(repairText);
             const repairCheck = validateScreenplay(repairedObj, validationCtx);
@@ -381,7 +416,14 @@ async function startServer() {
             }
           }
         } catch (repairErr) {
-          console.warn('Screenplay repair pass failed:', extractGeminiErrorMessage(repairErr));
+          console.warn(
+            'Screenplay repair pass failed:',
+            textProvider === 'gnani'
+              ? repairErr instanceof Error
+                ? repairErr.message
+                : 'Gnani repair failed'
+              : extractGeminiErrorMessage(repairErr),
+          );
         }
       }
 
@@ -412,26 +454,54 @@ async function startServer() {
         validation: report,
       });
     } catch (err) {
-      if (isQuotaError(err)) {
+      if (isGnaniQuotaError(err) || isQuotaError(err)) {
         res.status(429).json({
           errorKind: 'quota_exhausted',
-          error: 'Gemini model quota is exhausted right now.',
-          details: extractGeminiErrorMessage(err),
+          error:
+            textProvider === 'gnani'
+              ? 'Gnani model quota is exhausted right now.'
+              : 'Gemini model quota is exhausted right now.',
+          details:
+            textProvider === 'gnani'
+              ? err instanceof Error
+                ? err.message
+                : 'Gnani quota reached.'
+              : extractGeminiErrorMessage(err),
         });
         return;
       }
-      if (isAuthOrKeyError(err)) {
+      if (isGnaniUpstreamBlockedError(err)) {
+        res.status(502).json({
+          errorKind: 'server',
+          error: 'Gnani LLM endpoint is blocked by its upstream firewall (HTTP 403) from this server.',
+        });
+        return;
+      }
+      if (isGnaniAuthError(err) || isAuthOrKeyError(err)) {
         res.status(503).json({
           errorKind: 'server',
-          error: 'Server Gemini API key was rejected. Check Settings > Secrets.',
-          details: extractGeminiErrorMessage(err),
+          error:
+            textProvider === 'gnani'
+              ? 'Server Gnani API key was rejected. Check Settings > Secrets.'
+              : 'Server Gemini API key was rejected. Check Settings > Secrets.',
+          details:
+            textProvider === 'gnani'
+              ? err instanceof Error
+                ? err.message
+                : undefined
+              : extractGeminiErrorMessage(err),
         });
         return;
       }
       res.status(502).json({
         errorKind: 'server',
         error: 'Failed to generate screenplay.',
-        details: extractGeminiErrorMessage(err),
+        details:
+          textProvider === 'gnani'
+            ? err instanceof Error
+              ? err.message
+              : 'Gnani screenplay request failed.'
+            : extractGeminiErrorMessage(err),
       });
     }
   });
@@ -581,10 +651,11 @@ async function startServer() {
       return;
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    const textProvider = resolveTextProvider();
+    if (!textProvider) {
       res.status(503).json({
         errorKind: 'server',
-        error: 'Gemini API key is not configured on the server.',
+        error: 'No LLM API key (GNANI_API_KEY or GEMINI_API_KEY) is configured on the server.',
       });
       return;
     }
@@ -617,22 +688,43 @@ async function startServer() {
         packedContext,
       });
 
-      const interaction = await getAi().interactions.create({
-        model: SERVER_CONFIG.models.text,
-        system_instruction: ASK_DIRECTOR_SYSTEM_INSTRUCTION,
-        input: prompt,
-        store: false,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: ASK_DIRECTOR_JSON_SCHEMA,
-        },
-      });
+      const runGeminiAsk = async (): Promise<string> => {
+        const interaction = await getAi().interactions.create({
+          model: SERVER_CONFIG.models.text,
+          system_instruction: ASK_DIRECTOR_SYSTEM_INSTRUCTION,
+          input: prompt,
+          store: false,
+          generation_config: {
+            thinking_level: 'low',
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: ASK_DIRECTOR_JSON_SCHEMA,
+          },
+        });
+        return interaction.output_text?.trim() ?? '';
+      };
 
-      const rawText = interaction.output_text?.trim();
+      const rawText =
+        textProvider === 'gnani'
+          ? await generateGnaniChatJson({
+              systemInstruction: ASK_DIRECTOR_SYSTEM_INSTRUCTION,
+              prompt,
+              schemaName: 'ask_director',
+              schema: ASK_DIRECTOR_JSON_SCHEMA as Record<string, unknown>,
+              maxTokens: 2048,
+              temperature: 0.2,
+              reasoningEffort: 'none',
+            }).catch((gnaniErr) => {
+              if (isGnaniUpstreamBlockedError(gnaniErr) && process.env.GEMINI_API_KEY?.trim()) {
+                console.warn('Gnani LLM endpoint blocked by upstream firewall (403); falling back to Gemini.');
+                return runGeminiAsk();
+              }
+              throw gnaniErr;
+            })
+          : await runGeminiAsk();
+
       if (!rawText) {
         res.status(502).json({ error: 'The director did not return an answer.' });
         return;
@@ -666,18 +758,54 @@ async function startServer() {
       saveCachedAskResponse(askCacheKey, response);
       res.json(response);
     } catch (err) {
-      if (isQuotaError(err)) {
+      if (isGnaniQuotaError(err) || isQuotaError(err)) {
         res.status(429).json({
           errorKind: 'quota_exhausted',
-          error: 'Gemini model quota is exhausted right now.',
-          details: extractGeminiErrorMessage(err),
+          error:
+            textProvider === 'gnani'
+              ? 'Gnani model quota is exhausted right now.'
+              : 'Gemini model quota is exhausted right now.',
+          details:
+            textProvider === 'gnani'
+              ? err instanceof Error
+                ? err.message
+                : 'Gnani quota reached.'
+              : extractGeminiErrorMessage(err),
+        });
+        return;
+      }
+      if (isGnaniUpstreamBlockedError(err)) {
+        res.status(502).json({
+          errorKind: 'server',
+          error: 'Gnani LLM endpoint is blocked by its upstream firewall (HTTP 403) from this server.',
+        });
+        return;
+      }
+      if (isGnaniAuthError(err) || isAuthOrKeyError(err)) {
+        res.status(503).json({
+          errorKind: 'server',
+          error:
+            textProvider === 'gnani'
+              ? 'Server Gnani API key was rejected. Check Settings > Secrets.'
+              : 'Server Gemini API key was rejected. Check Settings > Secrets.',
+          details:
+            textProvider === 'gnani'
+              ? err instanceof Error
+                ? err.message
+                : undefined
+              : extractGeminiErrorMessage(err),
         });
         return;
       }
       res.status(502).json({
         errorKind: 'server',
         error: 'Failed to answer your question.',
-        details: extractGeminiErrorMessage(err),
+        details:
+          textProvider === 'gnani'
+            ? err instanceof Error
+              ? err.message
+              : 'Gnani request failed.'
+            : extractGeminiErrorMessage(err),
       });
     }
   });

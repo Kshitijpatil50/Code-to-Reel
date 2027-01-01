@@ -4,12 +4,19 @@ import { pcm16ToWav } from './audio.ts';
 import {
   buildGnaniRequestBody,
   buildTtsCacheVoiceKey,
+  generateGnaniChatJson,
+  getActiveTextDescriptor,
   getActiveTtsDescriptor,
+  GnaniApiError,
   GnaniTtsError,
+  isGnaniAuthError,
+  isGnaniUpstreamBlockedError,
   redactGnaniSecrets,
   resolveGnaniConfig,
   resolveGnaniLanguage,
+  resolveGnaniTextModel,
   resolveGnaniVoice,
+  resolveTextProvider,
   resolveTtsProvider,
   synthesizeGnaniSpeech,
 } from './gnani.ts';
@@ -189,6 +196,123 @@ test('synthesizeGnaniSpeech handles JSON base64 responses and redacts auth error
       assert.equal(err.status, 401);
       assert.equal(err.message.includes(failingKey), false);
       assert.ok(err.message.includes('[redacted]'));
+      return true;
+    },
+  );
+});
+
+test('resolveTextProvider and resolveGnaniTextModel route LLM tasks through Gnani when configured', () => {
+  const gnaniEnv = {
+    GNANI_API_KEY: 'vach_single_key_123456',
+  } as NodeJS.ProcessEnv;
+
+  assert.equal(resolveTextProvider(gnaniEnv), 'gnani');
+  assert.deepEqual(getActiveTextDescriptor(gnaniEnv), {
+    provider: 'gnani',
+    model: 'evon-v3.5',
+  });
+  assert.equal(resolveGnaniTextModel('evon-v3.5'), 'evon-v3.5');
+  assert.equal(resolveGnaniTextModel('invalid/model'), 'evon-v3.5');
+  assert.equal(resolveTextProvider({ GEMINI_API_KEY: 'gem_placeholder' } as NodeJS.ProcessEnv), 'gemini');
+  assert.equal(resolveTextProvider({} as NodeJS.ProcessEnv), null);
+});
+
+test('generateGnaniChatJson calls Evon v3.5 with X-API-Key-ID, json_schema fallback, and secret redaction', async () => {
+  const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+  const schemaFallbackFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    calls.push({
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      body,
+    });
+    if (calls.length === 1) {
+      return new Response('Unsupported json_schema keyword', { status: 400 });
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content: '{"answer":"Ok","citedPaths":[],"answeredByCode":true}' } }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const text = await generateGnaniChatJson(
+    {
+      systemInstruction: 'Return JSON.',
+      prompt: 'How does it work?',
+      schemaName: 'ask_director',
+      schema: { type: 'object', properties: { answer: { type: 'string' } } },
+      apiKey: 'vach_chat_key_123456',
+    },
+    schemaFallbackFetch,
+  );
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, 'https://api.vachana.ai/v1/chat/completions');
+  assert.equal(calls[0].headers['X-API-Key-ID'], 'vach_chat_key_123456');
+  assert.equal(calls[0].body.model, 'evon-v3.5');
+  assert.equal(
+    (calls[0].body.response_format as { type: string }).type,
+    'json_schema',
+  );
+  assert.equal(
+    (calls[1].body.response_format as { type: string }).type,
+    'json_object',
+  );
+  assert.equal(text, '{"answer":"Ok","citedPaths":[],"answeredByCode":true}');
+
+  const failingKey = 'vach_llm_secret_abcdef';
+  const authErrFetch = (async () =>
+    new Response(`Bad token ${failingKey}`, { status: 401 })) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      generateGnaniChatJson(
+        {
+          systemInstruction: 'Return JSON.',
+          prompt: 'Test auth.',
+          schemaName: 'ask_director',
+          schema: { type: 'object' },
+          apiKey: failingKey,
+        },
+        authErrFetch,
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof GnaniApiError);
+      assert.equal(err.status, 401);
+      assert.equal(err.message.includes(failingKey), false);
+      assert.ok(err.message.includes('[redacted]'));
+      return true;
+    },
+  );
+});
+
+test('generateGnaniChatJson classifies Cloudflare HTML 403 blocks as upstreamBlocked without leaking HTML', async () => {
+  const cfFetch = (async () =>
+    new Response(
+      '<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>Sorry, you have been blocked</body></html>',
+      { status: 403, headers: { 'Content-Type': 'text/html; charset=UTF-8' } },
+    )) as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      generateGnaniChatJson(
+        {
+          systemInstruction: 'Return JSON.',
+          prompt: 'Hello.',
+          schemaName: 'ask_director',
+          schema: { type: 'object' },
+          apiKey: 'vach_blocked_test_123456',
+        },
+        cfFetch,
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof GnaniApiError);
+      assert.equal(isGnaniUpstreamBlockedError(err), true);
+      assert.equal(isGnaniAuthError(err), false);
+      assert.equal(err.message.toLowerCase().includes('<!doctype'), false);
+      assert.ok(err.message.includes('upstream firewall'));
       return true;
     },
   );

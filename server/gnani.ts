@@ -62,12 +62,50 @@ export interface GnaniRuntimeConfig {
 
 export class GnaniTtsError extends Error {
   readonly status: number;
+  readonly upstreamBlocked: boolean;
 
-  constructor(message: string, status = 502) {
+  constructor(message: string, status = 502, upstreamBlocked = false) {
     super(redactGnaniSecrets(message));
     this.name = 'GnaniTtsError';
     this.status = status;
+    this.upstreamBlocked = upstreamBlocked;
   }
+}
+
+function isHtmlFirewallResponse(status: number, bodyText: string, contentType: string): boolean {
+  if (status !== 403) return false;
+  const ct = contentType.toLowerCase();
+  const sample = bodyText.trimStart().slice(0, 300).toLowerCase();
+  return (
+    ct.includes('text/html') ||
+    sample.startsWith('<!doctype html') ||
+    sample.startsWith('<html') ||
+    sample.includes('attention required! | cloudflare') ||
+    sample.includes('sorry, you have been blocked')
+  );
+}
+
+function formatGnaniHttpError(
+  label: string,
+  response: Response,
+  rawBody: string,
+  apiKey: string,
+): GnaniTtsError {
+  const contentType = response.headers.get('content-type') || '';
+  if (isHtmlFirewallResponse(response.status, rawBody, contentType)) {
+    return new GnaniTtsError(
+      `Gnani ${label} endpoint was blocked by the upstream firewall (HTTP 403).`,
+      403,
+      true,
+    );
+  }
+  const cleaned = redactGnaniSecrets(rawBody.slice(0, 260), apiKey);
+  return new GnaniTtsError(
+    cleaned
+      ? `Gnani ${label} error (${response.status}): ${cleaned}`
+      : `Gnani ${label} request failed with status ${response.status}.`,
+    response.status,
+  );
 }
 
 export function redactGnaniSecrets(message: string, apiKey?: string): string {
@@ -217,9 +255,13 @@ export function buildGnaniRequestBody(
 
 export function isGnaniAuthError(err: unknown): boolean {
   if (err instanceof GnaniTtsError) {
-    return err.status === 401 || err.status === 403;
+    return !err.upstreamBlocked && (err.status === 401 || err.status === 403);
   }
   return false;
+}
+
+export function isGnaniUpstreamBlockedError(err: unknown): boolean {
+  return err instanceof GnaniTtsError && err.upstreamBlocked;
 }
 
 export function isGnaniQuotaError(err: unknown): boolean {
@@ -262,13 +304,7 @@ export async function synthesizeGnaniSpeech(
 
   if (!response.ok) {
     const errBody = await response.text().catch(() => '');
-    const cleaned = redactGnaniSecrets(errBody.slice(0, 240), config.apiKey);
-    throw new GnaniTtsError(
-      cleaned
-        ? `Gnani TTS error (${response.status}): ${cleaned}`
-        : `Gnani TTS request failed with status ${response.status}.`,
-      response.status,
-    );
+    throw formatGnaniHttpError('TTS', response, errBody, config.apiKey);
   }
 
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -317,4 +353,156 @@ export async function synthesizeGnaniSpeech(
     mimeType: wav.mimeType,
     durationSeconds: wav.durationSeconds,
   };
+}
+
+export const GnaniApiError = GnaniTtsError;
+
+export function resolveGnaniTextModel(rawModel: string | undefined): string {
+  const candidate = rawModel?.trim();
+  if (candidate && /^evon-[a-z0-9.-]{1,24}$/i.test(candidate)) {
+    return candidate;
+  }
+  return SERVER_CONFIG.gnani.defaultTextModel;
+}
+
+export function resolveTextProvider(env: NodeJS.ProcessEnv = process.env): TtsProvider | null {
+  if (getGnaniApiKey(env)) return 'gnani';
+  if (env.GEMINI_API_KEY?.trim()) return 'gemini';
+  return null;
+}
+
+export function getActiveTextDescriptor(env: NodeJS.ProcessEnv = process.env): {
+  provider: TtsProvider;
+  model: string;
+} {
+  const provider = resolveTextProvider(env);
+  if (provider === 'gnani') {
+    return {
+      provider: 'gnani',
+      model: resolveGnaniTextModel(env.GNANI_TEXT_MODEL),
+    };
+  }
+  return {
+    provider: 'gemini',
+    model: SERVER_CONFIG.models.text,
+  };
+}
+
+export interface GnaniChatJsonParams {
+  systemInstruction: string;
+  prompt: string;
+  schemaName: string;
+  schema: Record<string, unknown>;
+  maxTokens?: number;
+  temperature?: number;
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high';
+  apiKey?: string;
+  model?: string;
+}
+
+function extractChatCompletionText(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const choices = (payload as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const first = choices[0] as { message?: { content?: unknown } } | undefined;
+  const content = first?.message?.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    const joined = content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('')
+      .trim();
+    return joined.length > 0 ? joined : null;
+  }
+  return null;
+}
+
+/**
+ * Calls Gnani AI Evon v3.5 OpenAI-compatible Chat Completions endpoint for structured JSON output.
+ * Shares the same server-side GNANI_API_KEY (`X-API-Key-ID`) as Timbre TTS.
+ */
+export async function generateGnaniChatJson(
+  params: GnaniChatJsonParams,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const apiKey = params.apiKey?.trim() || getGnaniApiKey();
+  if (!apiKey) {
+    throw new GnaniApiError('Gnani API key is not configured on the server.', 503);
+  }
+  const model = resolveGnaniTextModel(params.model ?? process.env.GNANI_TEXT_MODEL);
+
+  const sendRequest = async (useJsonObjectFallback: boolean): Promise<Response> => {
+    const systemContent = useJsonObjectFallback
+      ? `${params.systemInstruction}\n\nRespond strictly with a single valid JSON object matching this schema:\n${JSON.stringify(params.schema)}`
+      : params.systemInstruction;
+
+    const body: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: 'system', content: systemContent },
+        { role: 'user', content: params.prompt },
+      ],
+      temperature: params.temperature ?? 0.3,
+      max_tokens: params.maxTokens ?? 8192,
+      reasoning_effort: params.reasoningEffort ?? 'none',
+      response_format: useJsonObjectFallback
+        ? { type: 'json_object' }
+        : {
+            type: 'json_schema',
+            json_schema: {
+              name: params.schemaName,
+              schema: params.schema,
+            },
+          },
+    };
+
+    try {
+      return await fetchImpl(SERVER_CONFIG.gnani.chatEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key-ID': apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(SERVER_CONFIG.gnani.chatTimeoutMs),
+      });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Network error calling Gnani LLM.';
+      throw new GnaniApiError(redactGnaniSecrets(rawMsg, apiKey), 502);
+    }
+  };
+
+  let response = await sendRequest(false);
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    const lowered = errText.toLowerCase();
+    // If upstream rejects json_schema format nuances, retry once with json_object mode
+    if (
+      response.status === 400 &&
+      (lowered.includes('json_schema') || lowered.includes('response_format') || lowered.includes('schema'))
+    ) {
+      response = await sendRequest(true);
+    } else {
+      throw formatGnaniHttpError('LLM', response, errText, apiKey);
+    }
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw formatGnaniHttpError('LLM', response, errText, apiKey);
+  }
+
+  const json = await response.json().catch(() => null);
+  const content = extractChatCompletionText(json);
+  if (!content) {
+    throw new GnaniApiError('Gnani LLM returned an empty completion.', 502);
+  }
+  return content;
 }
