@@ -319,6 +319,8 @@ export interface PublicAppConfig {
     text: string;
     tts: string;
     voice: string;
+    ttsProvider?: 'gnani' | 'gemini';
+    voiceLabel?: string;
   };
   examples: ExampleSummary[];
 }

@@ -157,10 +157,11 @@ export default function App() {
 
       const { screenplay, validation, cacheKey } = scriptRes;
 
-      // 3. Stage 4: Record narration clip per scene with Gemini TTS.
+      // 3. Stage 4: Record narration clip per scene with configured TTS provider (Gnani Vachana or Gemini TTS).
       // If any clip fails or hits quota, switch the WHOLE film to Web Speech API (never mix voices).
       const clips: Record<string, SceneAudioClip> = {};
       let audioMode: 'gemini' | 'webspeech' = 'gemini';
+      let speechVoiceLabel: string | undefined;
 
       for (let i = 0; i < screenplay.scenes.length; i += 1) {
         if (abortFlagRef.current !== runId) return;
@@ -177,6 +178,7 @@ export default function App() {
         try {
           const speech = await requestSpeechClip(cacheKey, scene.id, scene.narration);
           clips[scene.id] = speech.clip;
+          if (speech.voiceLabel) speechVoiceLabel = speech.voiceLabel;
         } catch {
           // Switch the entire film to Web Speech API so voices are never mixed
           audioMode = 'webspeech';
@@ -193,7 +195,9 @@ export default function App() {
         audioMode,
         voiceLabel:
           audioMode === 'gemini'
-            ? `${config?.models.voice ?? 'Charon'} (studio)`
+            ? (speechVoiceLabel ??
+              config?.models.voiceLabel ??
+              `${config?.models.voice ?? 'Charon'} (studio)`)
             : 'Browser Web Speech',
         lengthPreset: targetPreset,
         meta: ingest.meta,
@@ -221,7 +225,7 @@ export default function App() {
       setActiveFilm(film);
       setView('player');
     },
-    [config?.models.voice, lengthPreset],
+    [config?.models.voice, config?.models.voiceLabel, lengthPreset],
   );
 
   const handleSubmitRepo = useCallback(

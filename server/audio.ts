@@ -124,7 +124,8 @@ function isNonRetryableClientError(err: unknown): boolean {
   if (isAuthOrKeyError(err)) return true;
   if (!err || typeof err !== 'object') return false;
   const record = err as { status?: number; code?: number };
-  return record.status === 400 || record.status === 404 || record.code === 400 || record.code === 404;
+  const status = record.status ?? record.code;
+  return status === 400 || status === 401 || status === 403 || status === 404;
 }
 
 export async function withRetry<T>(

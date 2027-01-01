@@ -161,7 +161,12 @@ export async function requestSpeechClip(
   cacheKey: string,
   sceneId: string,
   text: string,
-): Promise<{ clip: SceneAudioClip; quotaExhausted?: boolean }> {
+): Promise<{
+  clip: SceneAudioClip;
+  provider?: 'gnani' | 'gemini';
+  voiceLabel?: string;
+  quotaExhausted?: boolean;
+}> {
   const res = await fetch('/api/speech', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -170,6 +175,8 @@ export async function requestSpeechClip(
 
   const data = (await res.json().catch(() => ({}))) as {
     clip?: SceneAudioClip;
+    provider?: 'gnani' | 'gemini';
+    voiceLabel?: string;
     errorKind?: string;
     error?: string;
   };
@@ -182,7 +189,11 @@ export async function requestSpeechClip(
     throw err;
   }
 
-  return { clip: data.clip };
+  return {
+    clip: data.clip,
+    provider: data.provider,
+    voiceLabel: data.voiceLabel,
+  };
 }
 
 export async function askDirector(input: {

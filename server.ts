@@ -52,6 +52,15 @@ import {
   saveCachedScreenplay,
 } from './server/cache.ts';
 import { ensurePlayableWav, ttsQueue, withRetry } from './server/audio.ts';
+import {
+  buildTtsCacheVoiceKey,
+  getActiveTtsDescriptor,
+  isGnaniAuthError,
+  isGnaniQuotaError,
+  resolveGnaniConfig,
+  resolveTtsProvider,
+  synthesizeGnaniSpeech,
+} from './server/gnani.ts';
 import { rateLimiter } from './server/rateLimit.ts';
 
 function getClientIp(req: express.Request): string {
@@ -87,6 +96,7 @@ async function startServer() {
   // Narrow public configuration endpoint (never leaks keys or secrets)
   app.get('/api/config', (_req, res) => {
     const remaining = rateLimiter.getRemainingGlobal();
+    const activeTts = getActiveTtsDescriptor();
     const config: PublicAppConfig = {
       limits: {
         perIpFilmsPerHour: SERVER_CONFIG.limits.perIpFilmsPerHour,
@@ -100,8 +110,10 @@ async function startServer() {
       },
       models: {
         text: SERVER_CONFIG.models.text,
-        tts: SERVER_CONFIG.models.tts,
-        voice: SERVER_CONFIG.models.voice,
+        tts: activeTts.model,
+        voice: activeTts.voice,
+        ttsProvider: activeTts.provider,
+        voiceLabel: activeTts.voiceLabel,
       },
       examples: loadExampleSummaries(),
     };
@@ -159,8 +171,15 @@ async function startServer() {
           hydratedClips[scene.id] = incoming;
           continue;
         }
-        const clipHash = buildAudioClipHash(scene.narration, SERVER_CONFIG.models.voice);
-        const cachedClip = getCachedAudioClip(clipHash);
+        const activeProvider = resolveTtsProvider();
+        const primaryVoiceKey = activeProvider
+          ? buildTtsCacheVoiceKey(activeProvider)
+          : SERVER_CONFIG.models.voice;
+        const cachedClip =
+          getCachedAudioClip(buildAudioClipHash(scene.narration, primaryVoiceKey)) ??
+          (primaryVoiceKey !== SERVER_CONFIG.models.voice
+            ? getCachedAudioClip(buildAudioClipHash(scene.narration, SERVER_CONFIG.models.voice))
+            : null);
         if (cachedClip) {
           hydratedClips[scene.id] = { ...cachedClip, sceneId: scene.id };
         }
@@ -417,7 +436,7 @@ async function startServer() {
     }
   });
 
-  // 2. Narrow endpoint: Narration TTS clip synthesis (queued, retried, cached)
+  // 2. Narrow endpoint: Narration TTS clip synthesis (Gnani Vachana when configured, else Gemini TTS)
   app.post('/api/speech', jsonParser, async (req, res) => {
     const parsed = SpeechRequestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -426,18 +445,25 @@ async function startServer() {
     }
 
     const { sceneId, text } = parsed.data;
-    const clipHash = buildAudioClipHash(text, SERVER_CONFIG.models.voice);
+    const provider = resolveTtsProvider();
+    if (!provider) {
+      res.status(503).json({
+        errorKind: 'quota_exhausted',
+        error: 'No narration TTS API key is configured on the server.',
+      });
+      return;
+    }
+
+    const activeTts = getActiveTtsDescriptor();
+    const clipHash = buildAudioClipHash(text, buildTtsCacheVoiceKey(provider));
     const cachedClip = getCachedAudioClip(clipHash);
     if (cachedClip) {
       res.json({
         clip: { ...cachedClip, sceneId },
         cacheHit: true,
+        provider: activeTts.provider,
+        voiceLabel: activeTts.voiceLabel,
       });
-      return;
-    }
-
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ errorKind: 'quota_exhausted', error: 'Gemini API key unavailable.' });
       return;
     }
 
@@ -454,6 +480,14 @@ async function startServer() {
     try {
       const clip = await ttsQueue.run(() =>
         withRetry(async () => {
+          if (provider === 'gnani') {
+            const gnaniConfig = resolveGnaniConfig();
+            if (!gnaniConfig) {
+              throw new Error('Gnani API key unavailable.');
+            }
+            return synthesizeGnaniSpeech({ sceneId, text, config: gnaniConfig });
+          }
+
           const interaction = await getAudioAi().interactions.create({
             model: SERVER_CONFIG.models.tts,
             input: [
@@ -496,20 +530,43 @@ async function startServer() {
       );
 
       saveCachedAudioClip(clipHash, clip);
-      res.json({ clip, cacheHit: false });
+      res.json({
+        clip,
+        cacheHit: false,
+        provider: activeTts.provider,
+        voiceLabel: activeTts.voiceLabel,
+      });
     } catch (err) {
-      if (isQuotaError(err)) {
+      if (isGnaniQuotaError(err) || isQuotaError(err)) {
         res.status(429).json({
           errorKind: 'quota_exhausted',
           error: 'TTS quota exhausted. Switch the film to Web Speech.',
-          details: extractGeminiErrorMessage(err),
+          details:
+            provider === 'gnani'
+              ? err instanceof Error
+                ? err.message
+                : 'Gnani TTS quota reached.'
+              : extractGeminiErrorMessage(err),
+        });
+        return;
+      }
+      if (isGnaniAuthError(err)) {
+        res.status(503).json({
+          errorKind: 'server',
+          error: 'Server Gnani API key was rejected. Check Settings > Secrets.',
+          details: err instanceof Error ? err.message : undefined,
         });
         return;
       }
       res.status(502).json({
         errorKind: 'server',
         error: 'TTS synthesis failed.',
-        details: extractGeminiErrorMessage(err),
+        details:
+          provider === 'gnani'
+            ? err instanceof Error
+              ? err.message
+              : 'Gnani TTS request failed.'
+            : extractGeminiErrorMessage(err),
       });
     }
   });

@@ -12,6 +12,16 @@ export const SERVER_CONFIG = {
     voiceStyle:
       'Calm, warm documentary narrator explaining software to a curious friend. Measured pace, clear diction, understated, no hype.',
   },
+  gnani: {
+    endpoint: 'https://api.vachana.ai/api/v1/tts/inference',
+    defaultModel: 'timbre-v3.0',
+    /** Deep, calm baritone well-suited for documentary narration */
+    defaultVoice: 'Arko',
+    defaultLanguage: 'en-IN',
+    sampleRate: 24000,
+    maxTextLength: 2048,
+    requestTimeoutMs: 25_000,
+  },
   limits: {
     perIpFilmsPerHour: 6,
     perIpQuestionsPerHour: 24,
