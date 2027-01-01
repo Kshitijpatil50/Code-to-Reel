@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Film,
   Link2,
   List,
   Maximize2,
@@ -53,6 +54,7 @@ import { ChaptersDrawer } from './ChaptersDrawer';
 import { GraphNodePopover, type GraphNodeInspectorData } from './GraphNodePopover';
 import { ManifestDrawer } from './ManifestDrawer';
 import { SceneStage } from './scenes/SceneStage';
+import { VideoExportModal } from './VideoExportModal';
 
 interface PlayerProps {
   film: FilmPayload;
@@ -102,6 +104,7 @@ export function Player({
   const [showManifest, setShowManifest] = useState(false);
   const [manifestInitialTab, setManifestInitialTab] = useState<'included' | 'edges'>('included');
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showVideoExport, setShowVideoExport] = useState(false);
   const [exportingHtml, setExportingHtml] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [audioHint, setAudioHint] = useState<string | null>(null);
@@ -711,7 +714,8 @@ export function Player({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (selectedGraphNodeId) setSelectedGraphNodeId(null);
+        if (showVideoExport) setShowVideoExport(false);
+        else if (selectedGraphNodeId) setSelectedGraphNodeId(null);
         else if (showCaptionMenu) setShowCaptionMenu(false);
         else if (showExportMenu) setShowExportMenu(false);
         else if (showAsk) setShowAsk(false);
@@ -725,6 +729,8 @@ export function Player({
         }
         return;
       }
+
+      if (showVideoExport) return;
 
       const target = e.target as HTMLElement | null;
       const inInput =
@@ -784,7 +790,23 @@ export function Player({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exitFullscreenIfActive, film.audioMode, isTheaterMode, jumpChapter, playSceneAudio, selectedGraphNodeId, showAsk, showCaptionMenu, showChapters, showExportMenu, showManifest, timeline, toggleFullscreen, togglePlay, toggleTheaterMode]);
+  }, [exitFullscreenIfActive, film.audioMode, isTheaterMode, jumpChapter, playSceneAudio, selectedGraphNodeId, showAsk, showCaptionMenu, showChapters, showExportMenu, showManifest, showVideoExport, timeline, toggleFullscreen, togglePlay, toggleTheaterMode]);
+
+  const handleOpenVideoExport = useCallback(() => {
+    if (isPlayingRef.current) {
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      stopAllAudio();
+    }
+    exitFullscreenIfActive();
+    setSelectedGraphNodeId(null);
+    setShowCaptionMenu(false);
+    setShowExportMenu(false);
+    setShowManifest(false);
+    setShowChapters(false);
+    setShowAsk(false);
+    setShowVideoExport(true);
+  }, [exitFullscreenIfActive, stopAllAudio]);
 
   const handleOpenAsk = () => {
     if (isPlayingRef.current) {
@@ -899,6 +921,7 @@ export function Player({
     selectedGraphNodeId ||
       showCaptionMenu ||
       showExportMenu ||
+      showVideoExport ||
       showAsk ||
       showChapters ||
       showManifest,
@@ -1108,8 +1131,22 @@ export function Player({
                 <div
                   role="menu"
                   aria-label="Export options"
-                  className="absolute right-0 top-10 z-40 w-56 bg-[#f5efe1] text-[#141311] border-2 border-[#141311] zine-shadow py-1.5 flex flex-col text-left"
+                  className="absolute right-0 top-10 z-40 w-60 bg-[#f5efe1] text-[#141311] border-2 border-[#141311] zine-shadow py-1.5 flex flex-col text-left"
                 >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="export-video-menuitem"
+                    onClick={handleOpenVideoExport}
+                    className="flex items-center justify-between gap-2 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.12em] text-[#b83227] hover:bg-[#141311] hover:text-[#e6a829] cursor-pointer text-left transition-colors"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Film className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      Record Video
+                    </span>
+                    <span className="font-mono text-[9.5px] opacity-80">WebM</span>
+                  </button>
+                  <div className="my-1 border-t-2 border-[#141311]/15" role="separator" />
                   <button
                     type="button"
                     role="menuitem"
@@ -1362,6 +1399,14 @@ export function Player({
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                   Replay film
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenVideoExport}
+                  className="flex items-center gap-1.5 px-4 sm:px-5 py-2.5 bg-[#f5efe1] text-[#141311] border-2 border-[#141311] zine-shadow-sm hover:bg-[#141311] hover:text-[#e6a829] text-[10.5px] sm:text-[11.5px] font-bold uppercase tracking-[0.14em] cursor-pointer transition-colors"
+                >
+                  <Film className="w-3.5 h-3.5" aria-hidden="true" />
+                  Export WebM
                 </button>
                 <button
                   type="button"
@@ -1876,6 +1921,17 @@ export function Player({
           sampleText={activeCaption?.text}
           onChange={handleCaptionStyleChange}
           onClose={() => setShowCaptionMenu(false)}
+        />
+      )}
+
+      {showVideoExport && (
+        <VideoExportModal
+          film={film}
+          timeline={timeline}
+          activeChapterIndex={located.segmentIndex}
+          initialShowCaptions={showCaptions}
+          captionStyle={captionStyle}
+          onClose={() => setShowVideoExport(false)}
         />
       )}
     </main>
