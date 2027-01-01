@@ -166,12 +166,11 @@ export function resolveGnaniConfig(
   const apiKey = getGnaniApiKey(env);
   if (!apiKey) return null;
 
-  const model = resolveGnaniModel(env.GNANI_TTS_MODEL);
   return {
     endpoint: SERVER_CONFIG.gnani.endpoint,
     apiKey,
-    model,
-    voice: resolveGnaniVoice(env.GNANI_TTS_VOICE, model),
+    model: SERVER_CONFIG.gnani.defaultModel,
+    voice: SERVER_CONFIG.gnani.defaultVoice,
     language: resolveGnaniLanguage(env.GNANI_TTS_LANGUAGE),
     sampleRate: SERVER_CONFIG.gnani.sampleRate,
   };
@@ -182,10 +181,8 @@ export function buildTtsCacheVoiceKey(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   if (provider === 'gnani') {
-    const model = resolveGnaniModel(env.GNANI_TTS_MODEL);
-    const voice = resolveGnaniVoice(env.GNANI_TTS_VOICE, model);
     const language = resolveGnaniLanguage(env.GNANI_TTS_LANGUAGE);
-    return `gnani:${model}:${voice}:${language}`;
+    return `gnani:${SERVER_CONFIG.gnani.defaultModel}:${SERVER_CONFIG.gnani.defaultVoice}:${language}`;
   }
   return SERVER_CONFIG.models.voice;
 }
@@ -198,13 +195,11 @@ export function getActiveTtsDescriptor(env: NodeJS.ProcessEnv = process.env): {
 } {
   const provider = resolveTtsProvider(env);
   if (provider === 'gnani') {
-    const model = resolveGnaniModel(env.GNANI_TTS_MODEL);
-    const voice = resolveGnaniVoice(env.GNANI_TTS_VOICE, model);
     return {
       provider: 'gnani',
-      model,
-      voice,
-      voiceLabel: `${voice} (Gnani)`,
+      model: SERVER_CONFIG.gnani.defaultModel,
+      voice: SERVER_CONFIG.gnani.defaultVoice,
+      voiceLabel: `${SERVER_CONFIG.gnani.defaultVoice} (Gnani)`,
     };
   }
   return {

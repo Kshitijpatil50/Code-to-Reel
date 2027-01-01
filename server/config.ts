@@ -17,8 +17,8 @@ export const SERVER_CONFIG = {
     chatEndpoint: 'https://api.vachana.ai/v1/chat/completions',
     defaultTextModel: 'evon-v3.5',
     defaultModel: 'timbre-v3.0',
-    /** Deep, calm baritone well-suited for documentary narration */
-    defaultVoice: 'Arko',
+    /** Locked Gnani Timbre v3.0 narrator voice */
+    defaultVoice: 'Shivani',
     defaultLanguage: 'en-IN',
     sampleRate: 24000,
     maxTextLength: 2048,

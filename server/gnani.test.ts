@@ -24,7 +24,8 @@ import {
 test('resolveTtsProvider prefers Gnani when GNANI_API_KEY is configured and namespaces cache keys', () => {
   const gnaniEnv = {
     GNANI_API_KEY: 'vach_test_secret_123456',
-    GNANI_TTS_VOICE: 'Shivani',
+    GNANI_TTS_VOICE: 'Arko',
+    GNANI_TTS_MODEL: 'timbre-v2.5',
     GNANI_TTS_LANGUAGE: 'en-IN',
   } as NodeJS.ProcessEnv;
 
@@ -36,6 +37,10 @@ test('resolveTtsProvider prefers Gnani when GNANI_API_KEY is configured and name
     voice: 'Shivani',
     voiceLabel: 'Shivani (Gnani)',
   });
+  const runtimeCfg = resolveGnaniConfig(gnaniEnv);
+  assert.ok(runtimeCfg);
+  assert.equal(runtimeCfg.model, 'timbre-v3.0');
+  assert.equal(runtimeCfg.voice, 'Shivani');
 
   const geminiOnlyEnv = {
     GEMINI_API_KEY: 'gemini_placeholder',
@@ -49,9 +54,9 @@ test('resolveTtsProvider prefers Gnani when GNANI_API_KEY is configured and name
 });
 
 test('resolveGnaniVoice and resolveGnaniLanguage validate inputs against allowlist', () => {
-  assert.equal(resolveGnaniVoice('Arko'), 'Arko');
+  assert.equal(resolveGnaniVoice('Shivani'), 'Shivani');
   assert.equal(resolveGnaniVoice('Avinash'), 'Avinash');
-  assert.equal(resolveGnaniVoice('InvalidVoice; drop'), 'Arko');
+  assert.equal(resolveGnaniVoice('InvalidVoice; drop'), 'Shivani');
   assert.equal(resolveGnaniLanguage('hi-IN'), 'hi-IN');
   assert.equal(resolveGnaniLanguage('bad-locale'), 'en-IN');
 });
@@ -67,14 +72,14 @@ test('redactGnaniSecrets strips vach_ tokens and exact configured keys', () => {
 test('buildGnaniRequestBody validates empty/oversized input and sets audio_config', () => {
   const payload = buildGnaniRequestBody('  Hello from Code to Reel.  ', {
     model: 'timbre-v3.0',
-    voice: 'Arko',
+    voice: 'Shivani',
     language: 'en-IN',
     sampleRate: 24000,
   });
 
   assert.deepEqual(payload, {
     text: 'Hello from Code to Reel.',
-    voice: 'Arko',
+    voice: 'Shivani',
     model: 'timbre-v3.0',
     language: 'en-IN',
     audio_config: {
@@ -88,7 +93,7 @@ test('buildGnaniRequestBody validates empty/oversized input and sets audio_confi
     () =>
       buildGnaniRequestBody('   ', {
         model: 'timbre-v3.0',
-        voice: 'Arko',
+        voice: 'Shivani',
         language: 'en-IN',
         sampleRate: 24000,
       }),
@@ -122,7 +127,7 @@ test('synthesizeGnaniSpeech sends X-API-Key-ID header and parses raw binary WAV 
         endpoint: 'https://api.vachana.ai/api/v1/tts/inference',
         apiKey: 'vach_mock_key_123456',
         model: 'timbre-v3.0',
-        voice: 'Arko',
+        voice: 'Shivani',
         language: 'en-IN',
         sampleRate: 24000,
       },
@@ -133,7 +138,7 @@ test('synthesizeGnaniSpeech sends X-API-Key-ID header and parses raw binary WAV 
   assert.equal(capturedUrl, 'https://api.vachana.ai/api/v1/tts/inference');
   assert.equal(capturedHeaders['X-API-Key-ID'], 'vach_mock_key_123456');
   assert.equal(capturedHeaders['Content-Type'], 'application/json');
-  assert.equal(capturedBody.voice, 'Arko');
+  assert.equal(capturedBody.voice, 'Shivani');
   assert.equal(capturedBody.model, 'timbre-v3.0');
   assert.equal(clip.sceneId, 's1');
   assert.equal(clip.mimeType, 'audio/wav');
@@ -184,7 +189,7 @@ test('synthesizeGnaniSpeech handles JSON base64 responses and redacts auth error
             endpoint: 'https://api.vachana.ai/api/v1/tts/inference',
             apiKey: failingKey,
             model: 'timbre-v3.0',
-            voice: 'Arko',
+            voice: 'Shivani',
             language: 'en-IN',
             sampleRate: 24000,
           },
